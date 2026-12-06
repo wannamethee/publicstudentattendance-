@@ -20,5 +20,7 @@ services:
         value: "1"
       - key: SGS_ROLE               # failover.py: this is the cloud server; the school PC runs with SGS_ROLE=school
         value: cloud
+      - key: SGS_PRIMARY            # the school PC is the main server (SQLite, fast); this server is the spare on its copy
+        value: school
       - key: SGS_SELF_URL           # this service's own address, e.g. https://porpor5.onrender.com
         sync: false

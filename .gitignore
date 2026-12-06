@@ -102,5 +102,10 @@ frontend/build/web/**/*.gz.tmp
 supabase_backup.env
 backups/supabase/
 
+# Cloud features: settings with the Supabase password, and the school PC's copy state (hashes of student rows)
+cloud.env
+sync_base.db
+sync_conflicts.json
+
 # blank edition: the empty course import forms ship with the program
 !courses_2569_term2.xlsx

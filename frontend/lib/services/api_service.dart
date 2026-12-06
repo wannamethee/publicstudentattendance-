@@ -2043,6 +2043,39 @@ class ApiService {
 
   /// สำเนานอกเครื่อง (Google Drive ผ่าน rclone): remote เช่น gdrive:SchoolBackup
   // ---- API สาธารณะ (แสดงแดชบอร์ด/ตารางสอนบนเว็บอื่น) — ผู้ดูแลระบบ
+  // ---- สำรองข้อมูลขึ้นคลาวด์ + สลับเครื่อง (cloudsync.py, failover.py): ผู้ดูแลระบบ
+  Future<Map<String, dynamic>> serverStatus() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/v1/server-status'));
+    return Map<String, dynamic>.from(jsonDecode(utf8.decode(response.bodyBytes)) as Map);
+  }
+
+  Future<Map<String, dynamic>> syncStatus() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/v1/sync/status'));
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) throw Exception(body['detail'] ?? 'อ่านสถานะไม่ได้');
+    return Map<String, dynamic>.from(body['data']);
+  }
+
+  Future<Map<String, dynamic>> syncConflicts() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/v1/sync/conflicts'));
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) throw Exception(body['detail'] ?? 'อ่านรายการไม่ได้');
+    return Map<String, dynamic>.from(body['data']);
+  }
+
+  Future<void> syncResolve(Map<String, String> choices, {String? everything}) async {
+    final response = await http.post(Uri.parse('$baseUrl/api/v1/sync/conflicts/resolve'),
+        headers: {'Content-Type': 'application/json'}, body: jsonEncode({'choices': choices, 'everything': everything}));
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) throw Exception(body['detail'] ?? 'บันทึกการเลือกไม่สำเร็จ');
+  }
+
+  Future<void> syncPushNow() async {
+    final response = await http.post(Uri.parse('$baseUrl/api/v1/sync/push-now'));
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) throw Exception(body['detail'] ?? 'ส่งข้อมูลไม่สำเร็จ');
+  }
+
   Future<Map<String, dynamic>> publicApiSettings() async {
     final response = await http.get(Uri.parse('$baseUrl/api/v1/settings/public-api'));
     final body = jsonDecode(utf8.decode(response.bodyBytes));

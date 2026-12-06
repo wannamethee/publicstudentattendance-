@@ -47,6 +47,9 @@ class connection_scope:
     this thread returns one shared connection instead of opening a new one each time (opening one also re-reads
     the schema). Helpers use it as `with get_connection() as conn:`, which commits but never closes, so sharing
     is transparent; the connection is closed when the block ends.
+    The block also keeps a read memo (get_app_setting, get_class_calendar, get_semester_start_date and the course
+    rows behind get_course_attendance_context): on a remote database every statement costs a network round trip,
+    and one page asks the same thing for every course. set_app_setting empties the memo.
     """
 
     def __init__(self, db_path: str = DB_DEFAULT_PATH):
@@ -61,11 +64,15 @@ class connection_scope:
         if self.key not in conns:
             conns[self.key] = _open_connection(self.db_path)
             self.owner = True
+            if getattr(_scoped, "memo", None) is None:
+                _scoped.memo = {}        # repeated identical reads inside this block are answered from memory
         return conns[self.key]
 
     def __exit__(self, *exc):
         if self.owner:
             conn = _scoped.conns.pop(self.key)
+            if not _scoped.conns:
+                _scoped.memo = None
             try:
                 conn.commit()
             finally:
@@ -1777,15 +1784,25 @@ def copy_school_signatories(from_year: str, to_year: str, db_path: str = DB_DEFA
 
 def get_app_setting(key: str, default: str = "", db_path: str = DB_DEFAULT_PATH) -> str:
     """Retrieve general system setting by key."""
+    memo = getattr(_scoped, "memo", None)
+    mk = ("setting", os.path.abspath(str(db_path)), key, default)
+    if memo is not None and mk in memo:
+        return memo[mk]
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT value FROM app_settings WHERE key = ? LIMIT 1;", (key,))
         row = cursor.fetchone()
-        return str(row["value"]) if row and row["value"] is not None else default
+        value = str(row["value"]) if row and row["value"] is not None else default
+    if memo is not None:
+        memo[mk] = value
+    return value
 
 
 def set_app_setting(key: str, value: str, db_path: str = DB_DEFAULT_PATH) -> None:
     """Set general system setting by key."""
+    memo = getattr(_scoped, "memo", None)
+    if memo is not None:
+        memo.clear()
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute("""
@@ -3648,6 +3665,22 @@ def get_semester_start_date(
     start_date_override: Optional[str] = None,
     db_path: str = DB_DEFAULT_PATH
 ) -> str:
+    """The semester's start date (see _semester_start_date); inside a connection_scope asked once per semester."""
+    memo = getattr(_scoped, "memo", None)
+    if memo is None or (start_date_override and str(start_date_override).strip()):
+        return _semester_start_date(term, year, start_date_override, db_path)
+    mk = ("semstart", os.path.abspath(str(db_path)), str(term).strip(), str(year).strip())
+    if mk not in memo:
+        memo[mk] = _semester_start_date(term, year, None, db_path)
+    return memo[mk]
+
+
+def _semester_start_date(
+    term: str,
+    year: str,
+    start_date_override: Optional[str] = None,
+    db_path: str = DB_DEFAULT_PATH
+) -> str:
     """
     Get the unified start date for a semester across ALL class levels.
     Ensures that when selected, all class levels (ม.1 to ม.6) display the exact same start date.
@@ -4149,6 +4182,10 @@ def clear_user_preference(user_code: str, key: str, db_path: str = DB_DEFAULT_PA
 def get_class_calendar(term: str, year: str, class_level: str, db_path: str = DB_DEFAULT_PATH) -> Tuple[set, set]:
     """Holidays and activity days (slot indexes 0..99) set on the daily attendance page for a class level.
     A combined level such as "ม.1, ม.6" gets the union of each level's calendar."""
+    memo = getattr(_scoped, "memo", None)
+    mk = ("calendar", os.path.abspath(str(db_path)), str(term), str(year), str(class_level or ""))
+    if memo is not None and mk in memo:
+        return set(memo[mk][0]), set(memo[mk][1])
     levels = [l.strip() for l in str(class_level or "").split(",") if l.strip()]
     holidays: set = set()
     activity: set = set()
@@ -4167,7 +4204,10 @@ def get_class_calendar(term: str, year: str, class_level: str, db_path: str = DB
         for r in cursor.fetchall():
             holidays |= attendance_rules.parse_slot_set(r["holidays_json"])
             activity |= attendance_rules.parse_slot_set(r["locked_json"])
-    return holidays, activity - holidays
+    result = (holidays, activity - holidays)
+    if memo is not None:
+        memo[mk] = (set(result[0]), set(result[1]))
+    return result
 
 
 def get_course_attendance_context(course_code: str, term: str, year: str, db_path: str = DB_DEFAULT_PATH) -> Dict[str, Any]:
@@ -4176,13 +4216,24 @@ def get_course_attendance_context(course_code: str, term: str, year: str, db_pat
     timetable periods, class calendar + course-specific holidays, the 100 semester dates and row-8 hours.
     """
     t, y = str(term), str(year)
-    with get_connection(db_path) as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT class_level, schedule_json, attendance_config_json FROM courses WHERE course_code = ? AND term = ? AND year = ?;",
-            (course_code, t, y)
-        )
-        row = cursor.fetchone()
+    memo = getattr(_scoped, "memo", None)
+    if memo is not None:
+        mk = ("courserows", os.path.abspath(str(db_path)), t, y)
+        if mk not in memo:
+            with get_connection(db_path) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT course_code, class_level, schedule_json, attendance_config_json FROM courses WHERE term = ? AND year = ?;", (t, y))
+                memo[mk] = {r["course_code"]: {"class_level": r["class_level"], "schedule_json": r["schedule_json"],
+                                               "attendance_config_json": r["attendance_config_json"]} for r in cur.fetchall()}
+        row = memo[mk].get(course_code)
+    else:
+        with get_connection(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT class_level, schedule_json, attendance_config_json FROM courses WHERE course_code = ? AND term = ? AND year = ?;",
+                (course_code, t, y)
+            )
+            row = cursor.fetchone()
     class_level = (row["class_level"] if row else "") or ""
     schedule = attendance_rules._load(row["schedule_json"]) if row else None
     cfg = attendance_rules._load(row["attendance_config_json"]) if row and "attendance_config_json" in row.keys() else None

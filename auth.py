@@ -344,6 +344,7 @@ ADMIN_GET = [
     r"/api/v1/school-import/template",           # carries เลขบัตรประชาชน
     r"/api/v1/system/admins",
     r"/api/v1/settings/public-api(/.*)?",        # การตั้งค่า API สาธารณะ + โค้ดสำหรับวาง
+    r"/api/v1/sync(/.*)?",                       # สำรองข้อมูลขึ้นคลาวด์ + รายการข้อมูลที่ขัดกัน (cloudsync.py): ผู้ดูแลระบบเท่านั้น
 ]
 # Whole-system backups hold every student's data: download, upload/restore and the off-site copy folder work only
 # from the school network, never over the public link, even for an admin (owner's decision 15 พ.ย. 2569).

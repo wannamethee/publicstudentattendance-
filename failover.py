@@ -15,7 +15,15 @@ Who switches (SGS_ROLE tells each server what it is):
 A switch is two steps: active = '' (both refuse), wait SWITCH_PAUSE_S so requests already running finish and both
 caches expire, then active = target. Each step is a compare-and-set on `epoch`, so two switches never interleave.
 
-Switched on only when SGS_ROLE is 'cloud' or 'school' and SGS_DATABASE_URL is set; otherwise every function here
+Two ways to run it (SGS_PRIMARY):
+  not set         both servers run on the same Postgres; the school PC is the spare (probes the cloud, takes over when it is down)
+  SGS_PRIMARY=school  the school PC is the main server on its own SQLite file (fast) and cloudsync.py copies the changed
+                  tables to Supabase; the cloud server is the spare on that copy. The cloud takes over when the PC has been
+                  silent for STALE_S; when the PC is back it merges what was typed on the cloud into its file
+                  (cloudsync.apply_takeover) and takes over again. The PC keeps serving its own network when it cannot
+                  reach Supabase (SGS_CLOUD_URL is then only the control channel, SGS_DATABASE_URL stays unset).
+
+Switched on only when SGS_ROLE is 'cloud' or 'school' and SGS_DATABASE_URL (or SGS_CLOUD_URL) is set; otherwise every function here
 says "this server serves" and nothing else happens (the school PC on SQLite, the tests, a single cloud server).
 
 Environment:
@@ -49,7 +57,7 @@ def _env_num(name: str, default: float) -> float:
 
 
 HEARTBEAT_S = _env_num("SGS_FAILOVER_HEARTBEAT_S", 20.0)
-STALE_S = _env_num("SGS_FAILOVER_STALE_S", 180)
+STALE_S = _env_num("SGS_FAILOVER_STALE_S", 300)
 STUCK_S = 60
 PROBE_S = _env_num("SGS_FAILOVER_PROBE_S", 60.0)
 PROBE_TIMEOUT_S = _env_num("SGS_FAILOVER_PROBE_TIMEOUT_S", 90.0)   # a sleeping free Render service wakes in ~1 min
@@ -64,6 +72,8 @@ _prepared_epoch: Optional[int] = None   # this server got ready (fresh files) fo
 _probe = {"fail": 0, "ok": 0, "last": None, "last_error": ""}
 _stop = threading.Event()
 _thread: Optional[threading.Thread] = None
+CRITICAL_ACTIVATE = []      # run first when this server becomes the active one; an exception CANCELS the switch
+_next_try = 0.0             # after a cancelled take-over the school PC waits before it tries again
 ON_ACTIVATE = []            # callables run when this server becomes the active one (not at first start)
 ON_DEACTIVATE = []          # callables run just before this server hands over (it is still the only writer)
 probe_fn = None             # tests replace the HTTP probe
@@ -78,8 +88,26 @@ def role() -> str:
     return r if r in ROLES else ""
 
 
+def _url() -> str:
+    """The Postgres that holds server_control: the data itself (cloud server) or SGS_CLOUD_URL (a school PC on SQLite)."""
+    return os.environ.get("SGS_DATABASE_URL", "").strip() or os.environ.get("SGS_CLOUD_URL", "").strip()
+
+
 def enabled() -> bool:
-    return bool(role()) and bool(os.environ.get("SGS_DATABASE_URL", "").strip())
+    return bool(role()) and bool(_url())
+
+
+def primary_name() -> str:
+    return "school" if school_primary() else ""
+
+
+def school_primary() -> bool:
+    return os.environ.get("SGS_PRIMARY", "").strip().lower() == "school"
+
+
+def is_primary() -> bool:
+    """This server is the main one (only the school PC can be)."""
+    return role() == "school" and school_primary()
 
 
 def _log(level: str, msg: str) -> None:
@@ -91,7 +119,7 @@ def _db():
     global _conn
     import psycopg
     if _conn is None or _conn.closed or _conn.broken:
-        _conn = psycopg.connect(os.environ["SGS_DATABASE_URL"], autocommit=True, connect_timeout=10,
+        _conn = psycopg.connect(_url(), autocommit=True, connect_timeout=10,
                                 application_name=f"sgs_failover_{role()}")
         _conn.execute("""CREATE TABLE IF NOT EXISTS server_control (
             id INTEGER PRIMARY KEY CHECK (id = 1), active TEXT NOT NULL, epoch BIGINT NOT NULL DEFAULT 0,
@@ -100,8 +128,8 @@ def _db():
         _conn.execute("ALTER TABLE server_control ADD COLUMN IF NOT EXISTS wanted TEXT")      # asked for by an admin
         _conn.execute("ALTER TABLE server_control ADD COLUMN IF NOT EXISTS hold BOOLEAN NOT NULL DEFAULT false")
         _conn.execute("ALTER TABLE server_control ENABLE ROW LEVEL SECURITY")
-        _conn.execute("INSERT INTO server_control (id, active, changed_by, reason) VALUES (1, 'cloud', %s, 'first start') "
-                      "ON CONFLICT (id) DO NOTHING", (role(),))
+        _conn.execute("INSERT INTO server_control (id, active, changed_by, reason) VALUES (1, %s, %s, 'first start') "
+                      "ON CONFLICT (id) DO NOTHING", ("school" if is_primary() else "cloud", role()))
     return _conn
 
 
@@ -142,7 +170,9 @@ def serving() -> bool:
     if not enabled():
         return True
     st = state()
-    return bool(st) and st["active"] == role() and _prepared_epoch == st["epoch"]
+    if not st:
+        return is_primary()     # the control table cannot be read (no internet): the main server keeps serving its own network
+    return st["active"] == role() and _prepared_epoch == st["epoch"]
 
 
 def _prepare(epoch: int) -> None:
@@ -151,6 +181,8 @@ def _prepare(epoch: int) -> None:
     with _lock:
         if _prepared_epoch == epoch:
             return
+        for fn in CRITICAL_ACTIVATE:        # not caught: a failure here cancels the switch (switch_to)
+            fn()
         for fn in ON_ACTIVATE:
             try:
                 fn()
@@ -179,7 +211,7 @@ def info() -> Dict[str, Any]:
     st = state() or {}
     return {"failover": True, "role": role(), "active": st.get("active"), "serving": serving(),
             "url_cloud": st.get("url_cloud"), "url_school": st.get("url_school"), "changed_at": st.get("changed_at"),
-            "reason": st.get("reason"), "wanted": st.get("wanted"), "hold": st.get("hold"),
+            "reason": st.get("reason"), "wanted": st.get("wanted"), "hold": st.get("hold"), "primary": primary_name(),
             "probe": dict(_probe) if role() == "school" else None}
 
 
@@ -216,7 +248,18 @@ def switch_to(target: str, reason: str) -> bool:
         _cache["state"] = None
     time.sleep(SWITCH_PAUSE_S)
     if target == role():
-        _prepare(cur[0] + 1)                          # ready before the flag says so
+        try:
+            _prepare(cur[0] + 1)                      # ready before the flag says so
+        except Exception as e:
+            global _next_try
+            _next_try = time.time() + 120
+            _log("WARN", f"cannot take over ({type(e).__name__}: {e}); {st['active'] or 'the other server'} keeps serving")
+            with _lock:
+                _db().execute("UPDATE server_control SET active = %s, epoch = epoch + 1, changed_at = now(), changed_by = %s, "
+                              "reason = %s WHERE id = 1 AND epoch = %s",
+                              (st["active"], role(), f"take-over by {role()} cancelled: {e}"[:200], cur[0]))
+                _cache["state"] = None
+            return False
     with _lock:
         done = _db().execute("UPDATE server_control SET active = %s, epoch = epoch + 1, changed_at = now(), "
                              "changed_by = %s, reason = %s WHERE id = 1 AND epoch = %s RETURNING epoch",
@@ -248,6 +291,7 @@ def _probe_peer() -> bool:
 
 def tick(now_probe: bool = True) -> None:
     """One round of the background loop (tests call it directly)."""
+    global _prepared_epoch
     _heartbeat()
     st = state(force=True)
     if not st:
@@ -269,7 +313,16 @@ def tick(now_probe: bool = True) -> None:
     st = state(force=True)
     # on hold (an admin chose the server) the school PC does not switch by itself; the cloud still steps in when the
     # school PC has gone silent, because otherwise nobody would answer at all
-    if role() == "school" and ok is not None and not st.get("hold"):
+    if is_primary():
+        if not st.get("hold") and time.time() >= _next_try:
+            if st["active"] == "cloud":
+                import cloudsync
+                plan = cloudsync.takeover_plan()
+                if plan["ready"]:
+                    switch_to("school", "the school PC is back")
+            elif st["active"] == "" and (st["changed_ago"] or 0) > STUCK_S:
+                switch_to("school", "a switch was left half-done")
+    elif role() == "school" and ok is not None and not st.get("hold"):
         if st["active"] == "cloud" and _probe["fail"] >= DOWN_AFTER:
             switch_to("school", f"cloud did not answer {_probe['fail']} checks: {_probe['last_error']}")
         elif st["active"] == "school" and _probe["ok"] >= BACK_AFTER:
@@ -283,7 +336,10 @@ def tick(now_probe: bool = True) -> None:
             switch_to("cloud", "a switch was left half-done")
     st = state(force=True)
     if st and st["active"] == role() and _prepared_epoch != st["epoch"]:
-        _prepare(st["epoch"])                          # the other server handed over to us
+        if is_primary() and _prepared_epoch is None:
+            _prepared_epoch = st["epoch"]              # this process started before it could read the table: it IS the main server
+        else:
+            _prepare(st["epoch"])                      # the other server handed over to us
 
 
 def _busy() -> bool:
@@ -314,6 +370,11 @@ def start() -> None:
     try:
         _heartbeat()
         st = state(force=True) or {}
+        if is_primary() and st.get("reason") == "first start" and st.get("active") != "school":
+            # the cloud server was created first and wrote the row: the school PC is the main server from now on
+            _db().execute("UPDATE server_control SET active = 'school', epoch = epoch + 1, changed_at = now(), changed_by = 'school', "
+                          "reason = 'the school PC is the main server' WHERE id = 1 AND epoch = %s", (st["epoch"],))
+            st = state(force=True) or st
         if st.get("active") == role():
             _prepared_epoch = st["epoch"]              # a fresh process: main.py has just filled the disk from the DB
         _log("INFO", f"started; active server: {st.get('active') or '-'}")
@@ -364,8 +425,34 @@ def _final_sweep() -> None:
         filestore.sweep(standby_ok=True)
 
 
+def _school_takeover() -> None:
+    """The main school PC takes over again: merge what was typed on the cloud into its file (raises = cancelled)."""
+    if is_primary():
+        import cloudsync
+        if cloudsync.enabled():
+            cloudsync.apply_takeover()
+
+
+def _cloud_prepare() -> None:
+    """The cloud takes over from the main school PC: its id counters jump so its new rows never share an id with the PC's."""
+    if role() == "cloud" and school_primary():
+        import cloudsync
+        cloudsync.bump_cloud_sequences()
+
+
+def _final_push() -> None:
+    """The main school PC hands over: its last changes go to Supabase while it is still the only writer."""
+    if is_primary():
+        import cloudsync
+        if cloudsync.enabled():
+            cloudsync.push(expect_active=("school", "", "cloud"))
+
+
+CRITICAL_ACTIVATE.append(_school_takeover)
 ON_ACTIVATE.append(reset_local_copies)
+ON_ACTIVATE.append(_cloud_prepare)
 ON_DEACTIVATE.append(_final_sweep)
+ON_DEACTIVATE.append(_final_push)
 
 
 def main(argv) -> int:
@@ -373,8 +460,8 @@ def main(argv) -> int:
     import sys
     global ROLE_OVERRIDE
     ROLE_OVERRIDE = ROLE_OVERRIDE or "school"          # only to pass enabled(); this command never serves
-    if not os.environ.get("SGS_DATABASE_URL"):
-        print("set SGS_DATABASE_URL first")
+    if not _url():
+        print("set SGS_DATABASE_URL (or SGS_CLOUD_URL) first")
         return 2
     if not argv or argv[0] == "status":
         st = _read()

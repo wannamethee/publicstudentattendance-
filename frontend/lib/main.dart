@@ -21,6 +21,7 @@ import 'screens/settings_screen.dart';
 import 'screens/exams_screen.dart';
 import 'screens/leave_screen.dart';
 import 'screens/ai_assistant_screen.dart';
+import 'widgets/cloud_sync_card.dart';
 import 'package:http/http.dart' as http;
 import 'services/backend.dart';
 
@@ -67,6 +68,8 @@ class _SGSAppState extends State<SGSApp> {
               darkTheme: theme,
               themeMode: ThemeMode.light,
               scrollBehavior: const AppScrollBehavior(),
+              navigatorKey: appNavigatorKey,
+              builder: (context, child) => ServerBanner(apiService: _apiService, child: child ?? const SizedBox.shrink()),
               home: MainShell(apiService: _apiService),
             );
           },

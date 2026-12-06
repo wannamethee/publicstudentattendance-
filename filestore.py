@@ -72,7 +72,8 @@ ACTIVE_CHECK = None          # failover.serving: a standby server never writes t
 
 
 def _url() -> str:
-    return os.environ.get("SGS_DATABASE_URL", "").strip()
+    """The data's Postgres, or on the main school PC (data on SQLite) the cloud copy it feeds (SGS_CLOUD_URL)."""
+    return os.environ.get("SGS_DATABASE_URL", "").strip() or os.environ.get("SGS_CLOUD_URL", "").strip()
 
 
 def enabled() -> bool:

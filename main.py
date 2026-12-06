@@ -1,5 +1,7 @@
 # ระบบบันทึกเวลาเรียนและ ปพ.5 - พัฒนาและออกแบบโดย วรรณเมฑี นามบุดดี (ดู app_credits.py, LICENSE)
 import os
+import cloud_config
+cloud_config.load()      # cloud.env (git-ignored): SGS_ROLE / SGS_PRIMARY / SGS_CLOUD_URL ... for the cloud features
 # openpyxl imports numpy, and numpy's OpenBLAS then starts one idle thread per CPU core and reserves memory for each
 # (measured 2026-11-11 on Windows: 19 threads / 555 MB committed, 4 threads / 69 MB with this). The server does no
 # matrix maths, so one thread is enough. It must be set before the first import that pulls in openpyxl.
@@ -16,6 +18,7 @@ import student_photos
 import filestore
 import cloud_mode
 import failover
+import cloudsync
 import pp5_labels
 import school_profile
 import app_credits
@@ -377,8 +380,11 @@ if filestore.enabled():
     if os.environ.get("SCHOOL_NO_BACKGROUND") != "1":
         filestore.start_background()
 filestore.ACTIVE_CHECK = failover.serving
+cloudsync.ACTIVE_CHECK = failover.serving
 if failover.enabled() and os.environ.get("SCHOOL_NO_BACKGROUND") != "1":
     failover.start()
+    if cloudsync.enabled():
+        cloudsync.start_background()     # the main school PC copies its changed tables to Supabase (cloudsync.py)
 
 
 @app.middleware("http")
@@ -393,6 +399,7 @@ async def persist_files_after_write(request: Request, call_next):
 @app.on_event("shutdown")
 def _filestore_final_sweep():
     filestore.stop_background(final_sweep=True)
+    cloudsync.stop_background(final_push=True)
 
 
 class CourseDescriptionRequest(BaseModel):
@@ -572,6 +579,39 @@ def health():
 def server_status():
     """Which server is active (failover.py). Public: the web app asks before it has logged in."""
     return failover.info()
+
+
+@app.get("/api/v1/sync/status")
+def sync_status_api():
+    """Admin: the copy to Supabase, the open conflicts, which server is active (cloudsync.py, failover.py)."""
+    return {"status": "success", "data": {"sync": cloudsync.status(), "failover": failover.info()}}
+
+
+@app.get("/api/v1/sync/conflicts")
+def sync_conflicts_api():
+    """Admin: rows both servers changed that the admin must decide (admin data), and the ones already decided."""
+    c = cloudsync.read_conflicts()
+    return {"status": "success", "data": {"items": c.get("items", []), "choices": c.get("choices", {}), "created": c.get("created")}}
+
+
+class SyncResolveRequest(BaseModel):
+    choices: Dict[str, str] = {}
+    everything: Optional[str] = None   # 'local' (the school PC's rows) or 'cloud' for every open conflict
+
+
+@app.post("/api/v1/sync/conflicts/resolve")
+def sync_resolve_api(payload: SyncResolveRequest):
+    if payload.everything not in (None, "local", "cloud") or any(v not in ("local", "cloud") for v in payload.choices.values()):
+        raise HTTPException(status_code=400, detail="เลือกได้เฉพาะ local (ข้อมูลเครื่องโรงเรียน) หรือ cloud (ข้อมูลบนคลาวด์)")
+    return {"status": "success", "data": cloudsync.resolve(payload.choices, payload.everything)}
+
+
+@app.post("/api/v1/sync/push-now")
+def sync_push_now_api():
+    """Admin: copy the school PC's changed tables to Supabase now."""
+    if not cloudsync.enabled():
+        raise HTTPException(status_code=400, detail="ยังไม่ได้เปิดการสำรองขึ้นคลาวด์ (cloud.env)")
+    return {"status": "success", "data": cloudsync.push()}
 
 
 @app.post("/api/v1/process-pdf")
@@ -1915,7 +1955,7 @@ def _existing_porpor5(course_code: str, term: str, year: str) -> Optional[Path]:
 
 def _lazy_porpor5() -> bool:
     """Cloud host, or one of two failover servers: the database is the truth, ปพ.5 files are built when opened."""
-    return cloud_mode.is_cloud() or failover.enabled()
+    return cloud_mode.is_cloud() or (failover.enabled() and not failover.is_primary())
 
 
 if _lazy_porpor5():
