@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import 'package:frontend/services/backend.dart';
 
 /// ข้อสอบแบบชุด (ถูก/ผิด, จับคู่, cloze) and เติมคำ: the teacher's editors, the student's answer widgets, and
 /// the rows of the teacher's review. Points of a set are per part (statement / pair / blank).
@@ -63,7 +64,7 @@ class ExamImage extends StatelessWidget {
           builder: (ctx) => Dialog(
             insetPadding: const EdgeInsets.all(8),
             child: Stack(children: [
-              InteractiveViewer(maxScale: 5, child: Image.network(api.examImageUrl(name))),
+              InteractiveViewer(maxScale: 5, child: Image.network(headers: Backend.imageHeaders, api.examImageUrl(name))),
               Positioned(right: 4, top: 4, child: IconButton.filledTonal(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx))),
             ]),
           ),
@@ -73,10 +74,10 @@ class ExamImage extends StatelessWidget {
           child: wide
               ? ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: height, maxWidth: 760),
-                  child: Image.network(api.examImageUrl(name), fit: BoxFit.contain, alignment: Alignment.centerLeft,
+                  child: Image.network(headers: Backend.imageHeaders, api.examImageUrl(name), fit: BoxFit.contain, alignment: Alignment.centerLeft,
                       errorBuilder: (_, _, _) => const SizedBox(height: 80, child: Icon(Icons.broken_image_outlined))),
                 )
-              : Image.network(api.examImageUrl(name), height: height, fit: BoxFit.contain,
+              : Image.network(headers: Backend.imageHeaders, api.examImageUrl(name), height: height, fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => SizedBox(width: height, height: height, child: const Icon(Icons.broken_image_outlined))),
         ),
       );

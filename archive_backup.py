@@ -26,7 +26,7 @@ import io
 import json
 import os
 import shutil
-import sqlite3
+import pgcompat as sqlite3
 import tempfile
 import zipfile
 from datetime import datetime
@@ -91,7 +91,7 @@ def create_archive(include_outputs: bool = False, label: str = "", auto: bool = 
         copy = os.path.join(tmp, "school_archive.db")
         s, d = sqlite3.connect(db_path), sqlite3.connect(copy)
         with d:
-            s.backup(d)
+            sqlite3.backup_into(s, d)
         s.close()
         d.execute("UPDATE school_teachers SET login_pin = NULL")   # ไม่เก็บ PIN ของครูในไฟล์สำรอง
         d.commit()
@@ -320,7 +320,7 @@ def restore_archive(zip_path: str, db_path: Optional[str] = None, root: Optional
                 safety = backup_manager.create_backup(label=f"ก่อนกู้คืนจาก {os.path.basename(zip_path)}", db_path=db_path).get("id")
             src, dst = sqlite3.connect(new_db), sqlite3.connect(db_path)
             with dst:
-                src.backup(dst)
+                sqlite3.backup_into(src, dst)
             src.close()
             for code, pin in pins.items():
                 kept += dst.execute("UPDATE school_teachers SET login_pin = ? WHERE TRIM(code) = ?", (pin, code)).rowcount

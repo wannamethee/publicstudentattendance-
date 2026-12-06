@@ -13,6 +13,9 @@ import quizzes
 import exam_import
 import exam_timetable
 import student_photos
+import filestore
+import cloud_mode
+import failover
 import pp5_labels
 import school_profile
 import app_credits
@@ -23,7 +26,7 @@ from urllib.parse import quote
 os.environ["CHARSET_NORMALIZER_USE_MYPYC"] = "0"
 
 import re
-import sqlite3
+import pgcompat as sqlite3
 import time
 import threading
 import io
@@ -37,6 +40,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTa
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 import uvicorn
 
 # Set console encoding to UTF-8
@@ -140,6 +144,16 @@ app = FastAPI(
 
 # FastAPI's API pages list every endpoint of the system: an admin only (owner's decision 9 พ.ย. 2569)
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+
+
+@app.middleware("http")
+async def only_the_active_server(request: Request, call_next):
+    """Two servers share one database (failover.py): the one that is not active answers 503 "standby" with the
+    address of the active one, so the web app moves over. Inside require_login, inside CORS."""
+    blocked = failover.gate(request.url.path)
+    if blocked:
+        return JSONResponse(status_code=503, content=blocked, headers={"Retry-After": "5", "Cache-Control": "no-store"})
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -353,6 +367,34 @@ OUTPUT_DIR = Path("outputs")
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 
+# Source files (photos, logo, exam pictures ...) have a durable copy in the database when the data is in Postgres:
+# the server's own disk may be wiped by a restart. No-op on the school PC (SQLite). See filestore.py.
+if filestore.enabled():
+    try:
+        print(f"[INFO] filestore hydrate: {filestore.hydrate()}")
+    except Exception as _fs_err:  # database unreachable at start: serve what is on the disk, nothing is deleted
+        print(f"[WARN] filestore hydrate failed: {_fs_err}")
+    if os.environ.get("SCHOOL_NO_BACKGROUND") != "1":
+        filestore.start_background()
+filestore.ACTIVE_CHECK = failover.serving
+if failover.enabled() and os.environ.get("SCHOOL_NO_BACKGROUND") != "1":
+    failover.start()
+
+
+@app.middleware("http")
+async def persist_files_after_write(request: Request, call_next):
+    """A request that changed something is not finished until new/removed files have their copy in the database."""
+    response = await call_next(request)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400 and filestore.enabled():
+        await run_in_threadpool(filestore.sweep_soon)
+    return response
+
+
+@app.on_event("shutdown")
+def _filestore_final_sweep():
+    filestore.stop_background(final_sweep=True)
+
+
 class CourseDescriptionRequest(BaseModel):
     course_code: str
     description: str
@@ -523,7 +565,13 @@ class UpdateCourseTeacherRequest(BaseModel):
 def health():
     # node: short fingerprint of the machine serving (Linux main / Windows standby), used by standby_sync.py
     from standby_sync import node_id
-    return {"status": "ok", "message": "SGS Processing API is running.", "node": node_id()}
+    return {"status": "ok", "message": "SGS Processing API is running.", "node": node_id(), "failover": failover.info()}
+
+
+@app.get("/api/v1/server-status")
+def server_status():
+    """Which server is active (failover.py). Public: the web app asks before it has logged in."""
+    return failover.info()
 
 
 @app.post("/api/v1/process-pdf")
@@ -1838,6 +1886,8 @@ class PorPor5RefreshQueue:
 
     @staticmethod
     def refresh(course_code: str, term: str, year: str, export_pdf: bool = True) -> None:
+        if _lazy_porpor5() and not _existing_porpor5(course_code, term, year):
+            return  # cloud: not built yet; it is built from the (already updated) database when someone opens it
         if porpor5_file_roster_is_stale(course_code, term, year):
             rebuild_course_porpor5(course_code, term, year)
         else:
@@ -1852,6 +1902,29 @@ class PorPor5RefreshQueue:
         if pdf and pdf.exists():
             render_and_cache_pdf_pages(pdf, dpi=140)
 
+
+def _existing_porpor5(course_code: str, term: str, year: str) -> Optional[Path]:
+    """The course's ปพ.5 Excel if it is on the disk now, without building it (see excel_mapper.MISSING_XLSX_BUILDER)."""
+    import excel_mapper
+    excel_mapper._lazy_build.active = True
+    try:
+        return find_course_matching_file(OUTPUT_DIR.resolve(), course_code, term=term, year=year, ext=".xlsx")
+    finally:
+        excel_mapper._lazy_build.active = False
+
+
+def _lazy_porpor5() -> bool:
+    """Cloud host, or one of two failover servers: the database is the truth, ปพ.5 files are built when opened."""
+    return cloud_mode.is_cloud() or failover.enabled()
+
+
+if _lazy_porpor5():
+    # The disk is empty after every restart (cloud) or may be older than the database (failover): build a ปพ.5
+    # when someone opens it; on the cloud's small CPU also make PDFs only on request (cloud_mode.py).
+    import excel_mapper as _xm
+    _xm.MISSING_XLSX_BUILDER = lambda code, term, year: ensure_standby_excel_file(code, term=term, year=year)
+    _xm.MISSING_XLSX_DIR = OUTPUT_DIR
+    PorPor5RefreshQueue.PRE_EXPORT_PDF = False
 
 porpor5_refresh_queue = PorPor5RefreshQueue()
 database.COURSE_ATTENDANCE_CHANGED_HOOKS.append(porpor5_refresh_queue.enqueue)
@@ -1886,7 +1959,7 @@ def run_attendance_day_rollover(today: str, force: bool = False) -> int:
     # The recount above queues only the courses whose numbers moved. Once a night, also pick up a course whose
     # ปพ.5 Excel is missing or unreadable (deleted by hand, never built, or damaged), so it is not left broken.
     missing = []
-    for t, y in sorted(live):
+    for t, y in ([] if _lazy_porpor5() else sorted(live)):   # cloud/failover: built when opened, not all at once
         with get_connection(db) as conn:
             codes = [r["course_code"] for r in conn.execute(
                 "SELECT course_code FROM courses WHERE term = ? AND year = ?;", (t, y))]
@@ -1906,6 +1979,8 @@ def run_attendance_day_rollover(today: str, force: bool = False) -> int:
                     print(f"[INFO] removed {gone} unused exam picture(s)")
             except Exception as e:
                 print(f"[WARN] exam picture sweep failed: {e}")
+            if cloud_mode.is_cloud():
+                return  # the host disk is wiped; the school PC copies the database (deploy/supabase_backup.py)
             try:
                 import archive_backup
                 info = archive_backup.nightly()
@@ -5303,7 +5378,7 @@ def exam_courses_api(request: Request, term: Optional[str] = None, year: Optiona
             "selected_teacher": selected or None,
             "teachers": [{"code": x["code"], "name": x["name"], "course_count": len(x["course_codes"])} for x in teachers],
             "semesters": [{"term": r[0], "year": r[1]} for r in database.get_connection().execute(
-                "SELECT DISTINCT term, year FROM courses ORDER BY CAST(year AS INTEGER) DESC, CAST(term AS INTEGER) DESC;")],
+                "SELECT term, year FROM courses GROUP BY term, year ORDER BY CAST(year AS INTEGER) DESC, CAST(term AS INTEGER) DESC;")],
             "data": exams.list_courses(t, y, keep)}
 
 
@@ -7374,7 +7449,7 @@ def api_preview_home_visit_summary_pdf(
 import leave_manager
 
 class LeaveCreateRequest(BaseModel):
-    leave_type: str  # 'ลากิจ', 'ลาป่วย', 'ขอเข้าสาย'
+    leave_type: str  # 'ลาป่วย', 'ลากิจ', 'ลาคลอด', 'ลาอุปสมบท', 'ขอเข้าสาย'
     start_date: str  # YYYY-MM-DD
     end_date: Optional[str] = None
     expected_arrival_time: Optional[str] = None
@@ -7384,6 +7459,20 @@ class LeaveCreateRequest(BaseModel):
     phone: Optional[str] = None
     teacher_code: Optional[str] = None
     teacher_name: Optional[str] = None
+    written_at: Optional[str] = None
+    written_date: Optional[str] = None
+    subject: Optional[str] = None
+    position: Optional[str] = None
+    contact_address: Optional[str] = None
+    last_leave_type: Optional[str] = None
+    last_leave_start: Optional[str] = None
+    last_leave_end: Optional[str] = None
+    last_leave_days: Optional[int] = None
+    receipt_no: Optional[str] = None
+    receipt_date: Optional[str] = None
+    receipt_time: Optional[str] = None
+    received_by: Optional[str] = None
+    reviewer_note: Optional[str] = None
 
 class LeaveStatusUpdateRequest(BaseModel):
     status: str  # 'approved', 'rejected', 'pending'
@@ -7444,8 +7533,9 @@ def create_leave(request: Request, payload: LeaveCreateRequest):
                     if r and r["name"]:
                         target_name = r["name"].strip()
 
-        days = _leave_days_vs_marks(target_code, payload.leave_type, payload.start_date, payload.end_date,
+        days = _leave_days_vs_marks(target_code, leave_manager.normalize_leave_type(payload.leave_type), payload.start_date, payload.end_date,
                                     may_replace=is_personnel_head or is_admin)
+        can_office_fields = is_personnel_head or is_admin
         record = leave_manager.create_leave_record(
             teacher_code=target_code,
             teacher_name=target_name,
@@ -7454,7 +7544,21 @@ def create_leave(request: Request, payload: LeaveCreateRequest):
             end_date=payload.end_date,
             expected_arrival_time=exp_time,
             reason=payload.reason,
-            contact_phone=c_phone
+            contact_phone=c_phone,
+            written_at=payload.written_at,
+            written_date=payload.written_date,
+            subject=payload.subject,
+            position=payload.position,
+            contact_address=payload.contact_address,
+            last_leave_type=payload.last_leave_type,
+            last_leave_start=payload.last_leave_start,
+            last_leave_end=payload.last_leave_end,
+            last_leave_days=payload.last_leave_days,
+            receipt_no=payload.receipt_no if can_office_fields else None,
+            receipt_date=payload.receipt_date if can_office_fields else None,
+            receipt_time=payload.receipt_time if can_office_fields else None,
+            received_by=payload.received_by if can_office_fields else None,
+            reviewer_note=payload.reviewer_note if can_office_fields else None,
         )
         if days:
             teacher_attendance.clear_marks(target_code, *days)
@@ -7494,6 +7598,20 @@ class LeaveUpdateRequest(BaseModel):
     reason: Optional[str] = None
     contact_phone: Optional[str] = None
     phone: Optional[str] = None
+    written_at: Optional[str] = None
+    written_date: Optional[str] = None
+    subject: Optional[str] = None
+    position: Optional[str] = None
+    contact_address: Optional[str] = None
+    last_leave_type: Optional[str] = None
+    last_leave_start: Optional[str] = None
+    last_leave_end: Optional[str] = None
+    last_leave_days: Optional[int] = None
+    receipt_no: Optional[str] = None
+    receipt_date: Optional[str] = None
+    receipt_time: Optional[str] = None
+    received_by: Optional[str] = None
+    reviewer_note: Optional[str] = None
 
 @app.put("/api/v1/leaves/{leave_id}")
 def update_leave_route(request: Request, leave_id: int, payload: LeaveUpdateRequest):
@@ -7519,21 +7637,39 @@ def update_leave_route(request: Request, leave_id: int, payload: LeaveUpdateRequ
     c_phone = payload.contact_phone or payload.phone
 
     try:
-        days = _leave_days_vs_marks(rec_owner, payload.leave_type or rec["leave_type"], payload.start_date or rec["start_date"],
+        eff_type = leave_manager.normalize_leave_type(payload.leave_type or rec["leave_type"])
+        days = _leave_days_vs_marks(rec_owner, eff_type, payload.start_date or rec["start_date"],
                                     payload.end_date or rec["end_date"], may_replace=is_privileged)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if days:
         teacher_attendance.clear_marks(rec_owner, *days)
-    updated = leave_manager.update_leave_record(
-        leave_id=leave_id,
-        leave_type=payload.leave_type,
-        start_date=payload.start_date,
-        end_date=payload.end_date,
-        expected_arrival_time=exp_time,
-        reason=payload.reason,
-        contact_phone=c_phone
-    )
+    try:
+        updated = leave_manager.update_leave_record(
+            leave_id=leave_id,
+            leave_type=payload.leave_type,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            expected_arrival_time=exp_time,
+            reason=payload.reason,
+            contact_phone=c_phone,
+            written_at=payload.written_at,
+            written_date=payload.written_date,
+            subject=payload.subject,
+            position=payload.position,
+            contact_address=payload.contact_address,
+            last_leave_type=payload.last_leave_type,
+            last_leave_start=payload.last_leave_start,
+            last_leave_end=payload.last_leave_end,
+            last_leave_days=payload.last_leave_days,
+            receipt_no=payload.receipt_no if is_privileged else None,
+            receipt_date=payload.receipt_date if is_privileged else None,
+            receipt_time=payload.receipt_time if is_privileged else None,
+            received_by=payload.received_by if is_privileged else None,
+            reviewer_note=payload.reviewer_note if is_privileged else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not updated:
         raise HTTPException(status_code=404, detail="ไม่สามารถแก้ไขรายการลาได้")
     return {"status": "success", "message": "แก้ไขข้อมูลการลาเรียบร้อยแล้ว", "data": updated}
@@ -7561,6 +7697,53 @@ def update_leave_status_route(request: Request, leave_id: int, payload: LeaveSta
     if not ok:
         raise HTTPException(status_code=404, detail="ไม่พบรายการที่ต้องการอัปเดต")
     return {"status": "success", "message": "อัปเดตสถานะเรียบร้อยแล้ว"}
+
+@app.get("/api/v1/leaves/form-context")
+def get_leave_form_context_route(
+    request: Request,
+    teacher_code: Optional[str] = None,
+    exclude_id: Optional[int] = None,
+):
+    """ดึงข้อมูลประจำโรงเรียน ชื่อผู้บังคับบัญชา ตำแหน่ง/ที่อยู่ล่าสุดของครู การลาครั้งสุดท้าย และสถิติลามาแล้ว"""
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
+    my_code = (user.get("code") or "").strip()
+    if not my_code and not _can_view_all_leaves(user):
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบครู")
+    target_code = my_code
+    if teacher_code and teacher_code.strip():
+        req_code = teacher_code.strip()
+        if req_code != my_code and not _can_view_all_leaves(user):
+            raise HTTPException(status_code=403, detail="ดูสถิติประกอบฟอร์มได้เฉพาะของตนเอง")
+        target_code = req_code
+    ctx = leave_manager.get_leave_form_context(target_code, exclude_id=exclude_id)
+    if not _can_view_all_leaves(user):
+        ctx["teachers"] = []
+    return {"status": "success", "data": ctx}
+
+
+@app.get("/api/v1/leaves/{leave_id}/form-print")
+def print_single_leave_form(request: Request, leave_id: int):
+    """พิมพ์ใบลาป่วย ลากิจส่วนตัว ลาคลอด และลาอุปสมบท รายฉบับ (A4 แนวตั้ง)"""
+    from fastapi.responses import HTMLResponse
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
+    my_code = (user.get("code") or "").strip()
+    with database.get_connection("school_archive.db") as conn:
+        conn.row_factory = sqlite3.Row
+        rec = conn.execute("SELECT teacher_code FROM teacher_leaves WHERE id = ?", (leave_id,)).fetchone()
+        if not rec:
+            raise HTTPException(status_code=404, detail="ไม่พบใบลาที่ต้องการพิมพ์")
+        owner_code = str(rec["teacher_code"] or "").strip()
+    if owner_code != my_code and not _can_view_all_leaves(user):
+        raise HTTPException(status_code=403, detail="พิมพ์ได้เฉพาะใบลาของตนเอง")
+    html = leave_manager.render_official_leave_form_html(leave_id)
+    if not html:
+        raise HTTPException(status_code=404, detail="ไม่พบใบลาที่ต้องการพิมพ์")
+    return HTMLResponse(content=html)
+
 
 @app.get("/api/v1/leaves/summary-by-teacher")
 def get_leaves_summary_by_teacher(request: Request):
@@ -7664,211 +7847,70 @@ def teacher_day_overview(request: Request, term: str = Query(...), year: str = Q
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "success", "data": data}
 
+@app.get("/api/v1/leaves/period-summary")
+def get_period_leave_summary_route(
+    request: Request,
+    mode: str = "month",
+    term: Optional[str] = None,
+    year: Optional[str] = None,
+    month: Optional[str] = None,
+    teacher_code: Optional[str] = None,
+):
+    """สรุปสถิติการลาและขอเข้าสายรายบุคคล (1 แถวต่อครู 1 ท่าน) แบ่งเป็นสรุปรายเดือน (mode=month) และรายภาคเรียน (mode=term)"""
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
+    can_all = _can_view_all_leaves(user)
+    my_code = str(user.get("code") or "").strip()
+    if not can_all:
+        if not my_code:
+            raise HTTPException(status_code=403, detail="กรุณาเข้าสู่ระบบครู")
+        target_code = my_code
+    else:
+        target_code = (teacher_code or "all").strip()
+    data = leave_manager.get_period_leave_summary(
+        mode=mode,
+        term=term,
+        year=year,
+        month_key=month,
+        teacher_code=target_code,
+    )
+    return {"status": "success", "data": data}
+
+
 @app.get("/api/v1/leaves/report-print")
 def print_leaves_report(
     request: Request,
+    mode: str = "month",
+    term: Optional[str] = None,
+    year: Optional[str] = None,
+    month: Optional[str] = None,
     teacher_code: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    leave_type: Optional[str] = None
+    leave_type: Optional[str] = None,
 ):
     from fastapi.responses import HTMLResponse
     user = current_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
-    # ครูทั่วไปพิมพ์ได้เฉพาะรายงานของตัวเอง
-    if not _can_view_all_leaves(user):
-        if not teacher_code or str(teacher_code).strip() != str(user.get("code") or "").strip():
+    can_all = _can_view_all_leaves(user)
+    my_code = str(user.get("code") or "").strip()
+    if not can_all:
+        if not teacher_code or str(teacher_code).strip() != my_code:
             raise HTTPException(status_code=403, detail="พิมพ์ได้เฉพาะรายงานการลาของตัวเอง")
+        target_code = my_code
+    else:
+        target_code = (teacher_code or "all").strip()
 
-    # Fetch school signatory info
-    school_name = "โรงเรียน"
-    director_name = "ผู้อำนวยการโรงเรียน"
-    try:
-        with database.get_connection("school_archive.db") as conn:
-            sig = conn.execute("SELECT * FROM school_signatories LIMIT 1;").fetchone()
-            if sig:
-                school_name = sig["school_name"] or school_name
-                director_name = sig["director_name"] or director_name
-    except Exception:
-        pass
-
-    # Fetch leaves
-    all_leaves = leave_manager.get_all_leaves(start_date=start_date, end_date=end_date, leave_type=leave_type)
-    t_code = (teacher_code or "").strip()
-    if t_code and t_code.lower() != "all":
-        all_leaves = [l for l in all_leaves if l.get("teacher_code") == t_code]
-
-    target_teacher_name = "คณะครูและบุคลากรทุกคน"
-    # the personnel head signs the report (school_profile.personnel_head_code)
-    head_code = school_profile.personnel_head_code()
-    head_name = ""
-    if head_code:
-        with get_connection("school_archive.db") as _conn:
-            _r = _conn.execute("SELECT name FROM school_teachers WHERE code = ?;", (head_code,)).fetchone()
-            head_name = (_r["name"] if _r else "") or ""
-    if t_code and t_code.lower() != "all" and all_leaves:
-        target_teacher_name = all_leaves[0].get("teacher_name", t_code)
-
-    # Compute summary
-    kij_leaves = [l for l in all_leaves if l.get("leave_type") == "ลากิจ"]
-    puay_leaves = [l for l in all_leaves if l.get("leave_type") == "ลาป่วย"]
-    late_leaves = [l for l in all_leaves if l.get("leave_type") == "ขอเข้าสาย"]
-
-    kij_times = len(kij_leaves)
-    kij_days = sum(l.get("days_count", 1) for l in kij_leaves)
-
-    puay_times = len(puay_leaves)
-    puay_days = sum(l.get("days_count", 1) for l in puay_leaves)
-
-    late_times = len(late_leaves)
-
-    total_times = kij_times + puay_times
-    total_days = kij_days + puay_days
-
-    # Format Thai Dates
-    thai_months = ['', 'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-                   'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม']
-    now = datetime.now()
-    now_th = f"{now.day} {thai_months[now.month]} พ.ศ. {now.year + 543}"
-
-    def fmt_date(d_str):
-        if not d_str: return "-"
-        try:
-            parts = d_str.split('-')
-            return f"{int(parts[2])} {thai_months[int(parts[1])]} {int(parts[0]) + 543}"
-        except Exception:
-            return d_str
-
-    rows_html = ""
-    for idx, l in enumerate(all_leaves, 1):
-        l_type = l.get("leave_type", "-")
-        t_name = l.get("teacher_name", "-")
-        s_date = l.get("start_date", "-")
-        e_date = l.get("end_date") or s_date
-        d_count = l.get("days_count", 1)
-        reason = l.get("reason") or "-"
-        phone = l.get("phone") or l.get("contact_phone") or "-"
-        late_t = l.get("late_time") or l.get("expected_arrival_time") or ""
-
-        date_disp = fmt_date(s_date) if s_date == e_date else f"{fmt_date(s_date)} ถึง {fmt_date(e_date)}"
-        count_disp = f"1 ครั้ง ({d_count} วัน)" if l_type != "ขอเข้าสาย" else f"ขอเข้าสาย 1 ครั้ง (เวลา {late_t} น.)" if late_t else "1 ครั้ง"
-        status_disp = "อนุมัติแล้ว" if l.get("status") == "approved" else ("ไม่อนุมัติ" if l.get("status") == "rejected" else "รออนุมัติ")
-
-        rows_html += f"""
-        <tr>
-            <td style="text-align: center;">{idx}</td>
-            <td>{t_name}</td>
-            <td style="text-align: center;"><strong>{l_type}</strong></td>
-            <td>{date_disp}</td>
-            <td style="text-align: center;">{count_disp}</td>
-            <td>{reason}</td>
-            <td style="text-align: center;">{phone}</td>
-            <td style="text-align: center;">{status_disp}</td>
-        </tr>
-        """
-
-    if not rows_html:
-        rows_html = '<tr><td colspan="8" style="text-align: center; padding: 20px; color: #666;">ไม่พบรายการขอลาหรือขอเข้าสายในช่วงเวลาดังกล่าว</td></tr>'
-
-    html = f"""<!DOCTYPE html>
-<html lang="th">
-<head>
-<meta charset="utf-8">
-<title>แบบรายงานข้อมูลสถิติการลาและการขอเข้าสาย - {school_name}</title>
-<style>
-  @page {{ size: A4 landscape; margin: 12mm 15mm; }}
-  body {{ font-family: 'Sarabun', 'TH Sarabun New', Tahoma, sans-serif; font-size: 11pt; line-height: 1.4; color: #1e293b; margin: 0; padding: 20px; background: #fff; }}
-  .header {{ text-align: center; margin-bottom: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 12px; }}
-  .school-title {{ font-size: 16pt; font-weight: bold; color: #0f172a; margin-bottom: 4px; }}
-  .sub-title {{ font-size: 13pt; font-weight: bold; color: #334155; margin-bottom: 6px; }}
-  .meta {{ font-size: 10.5pt; color: #64748b; }}
-  .summary-bar {{ display: flex; gap: 12px; justify-content: space-between; margin-bottom: 16px; }}
-  .sum-card {{ flex: 1; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; background: #f8fafc; text-align: center; }}
-  .sum-title {{ font-size: 10pt; font-weight: bold; color: #475569; }}
-  .sum-val {{ font-size: 14pt; font-weight: 900; margin-top: 2px; }}
-  table {{ width: 100%; border-collapse: collapse; margin-bottom: 24px; }}
-  th, td {{ border: 1px solid #94a3b8; padding: 6px 8px; font-size: 10pt; vertical-align: middle; }}
-  th {{ background-color: #f1f5f9; font-weight: bold; color: #0f172a; text-align: center; }}
-  tr:nth-child(even) {{ background-color: #f8fafc; }}
-  .signatures {{ margin-top: 35px; display: flex; justify-content: space-between; page-break-inside: avoid; }}
-  .sig-block {{ text-align: center; width: 42%; }}
-  .sig-line {{ margin-top: 45px; border-bottom: 1px dotted #475569; width: 85%; margin-left: auto; margin-right: auto; }}
-  .no-print {{ margin-bottom: 15px; text-align: right; }}
-  .print-btn {{ font-family: inherit; font-size: 11pt; padding: 8px 20px; background: #1b0b38; color: #ffd95a; border: 1px solid #eab308; border-radius: 6px; cursor: pointer; font-weight: bold; }}
-  @media print {{
-    .no-print {{ display: none !important; }}
-    body {{ padding: 0; }}
-  }}
-</style>
-</head>
-<body>
-<div class="no-print">
-  <button class="print-btn" onclick="window.print()">🖨️ สั่งพิมพ์รายงาน / บันทึกเป็น PDF (Print / Save as PDF)</button>
-</div>
-
-<div class="header">
-  <div class="school-title">{school_name}</div>
-  <div class="sub-title">แบบรายงานข้อมูลสถิติการลาและการขอเข้าสายของข้าราชการครูและบุคลากรทางการศึกษา</div>
-  <div class="meta">เป้าหมาย: <strong>{target_teacher_name}</strong> • ข้อมูล ณ วันที่ {now_th} • ออกรายงานโดย: นางสาว{head_name or 'หัวหน้างานบุคคล'} (หัวหน้างานบุคคล)</div>
-</div>
-
-<div class="summary-bar">
-  <div class="sum-card" style="border-left: 4px solid #d97706;">
-    <div class="sum-title">ลากิจสะสม</div>
-    <div class="sum-val" style="color: #b45309;">{kij_times} ครั้ง ({kij_days} วัน)</div>
-  </div>
-  <div class="sum-card" style="border-left: 4px solid #dc2626;">
-    <div class="sum-title">ลาป่วยสะสม</div>
-    <div class="sum-val" style="color: #b91c1c;">{puay_times} ครั้ง ({puay_days} วัน)</div>
-  </div>
-  <div class="sum-card" style="border-left: 4px solid #4f46e5;">
-    <div class="sum-title">ขอเข้าสายสะสม</div>
-    <div class="sum-val" style="color: #4338ca;">{late_times} ครั้ง</div>
-  </div>
-  <div class="sum-card" style="border-left: 4px solid #059669;">
-    <div class="sum-title">รวมการลาทั้งหมด</div>
-    <div class="sum-val" style="color: #047857;">{total_times} ครั้ง ({total_days} วัน)</div>
-  </div>
-</div>
-
-<table>
-  <thead>
-    <tr>
-      <th style="width: 5%;">ลำดับ</th>
-      <th style="width: 18%;">ชื่อ - นามสกุลครู</th>
-      <th style="width: 10%;">ประเภท</th>
-      <th style="width: 18%;">ช่วงวันที่ลา / วันที่ขอเข้าสาย</th>
-      <th style="width: 13%;">จำนวน (ครั้ง/วัน)</th>
-      <th style="width: 20%;">เหตุผลในการขอลา / ขอเข้าสาย</th>
-      <th style="width: 10%;">เบอร์ติดต่อ</th>
-      <th style="width: 6%;">สถานะ</th>
-    </tr>
-  </thead>
-  <tbody>
-    {rows_html}
-  </tbody>
-</table>
-
-<div class="signatures">
-  <div class="sig-block">
-    <div>ขอรับรองว่าข้อมูลถูกต้องตามความเป็นจริง</div>
-    <div class="sig-line"></div>
-    <div style="margin-top: 6px;">( {head_name or "." * 40} )</div>
-    <div style="font-size: 10pt; color: #475569;">ตำแหน่ง หัวหน้างานบุคคล</div>
-    <div style="font-size: 10pt; color: #64748b; margin-top: 2px;">วันที่ ........ เดือน .................... พ.ศ. ...........</div>
-  </div>
-  <div class="sig-block">
-    <div>ทราบและพิจารณาอนุมัติ</div>
-    <div class="sig-line"></div>
-    <div style="margin-top: 6px;">( {director_name} )</div>
-    <div style="font-size: 10pt; color: #475569;">ตำแหน่ง ผู้อำนวยการ{school_name}</div>
-    <div style="font-size: 10pt; color: #64748b; margin-top: 2px;">วันที่ ........ เดือน .................... พ.ศ. ...........</div>
-  </div>
-</div>
-
-</body>
-</html>"""
+    html = leave_manager.render_period_leave_report_html(
+        mode=mode,
+        term=term,
+        year=year,
+        month_key=month,
+        teacher_code=target_code,
+        can_pick_all=can_all,
+    )
     return HTMLResponse(content=html)
 
 
@@ -7988,6 +8030,35 @@ else:
     @app.get("/")
     def root():
         return {"message": "SGS Processing API is running. Ready for Flutter UI."}
+
+class _PathToken:
+    """
+    /_t/<token>/api/... -> /api/... with that token as the login (an Authorization header the request did not have).
+    For the web app when it lives on another site than the server (Cloudflare Pages, or after it moved to the other
+    server, see failover.py and frontend backend.dart): no cookie travels there, and every URL it builds - API calls,
+    pictures, downloads opened in a new tab - starts with this prefix. The same token as the ?access_token= links.
+    Outermost layer, so the routes, CORS and require_login see a normal request.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").startswith("/_t/"):
+            token, sep, rest = scope["path"][4:].partition("/")
+            if token and sep:
+                from urllib.parse import quote
+                scope = dict(scope)
+                scope["path"] = "/" + rest
+                scope["raw_path"] = quote("/" + rest).encode("ascii")
+                headers = list(scope.get("headers") or [])
+                if not any(k == b"authorization" for k, _ in headers):
+                    headers.append((b"authorization", b"Bearer " + token.encode("utf-8")))
+                scope["headers"] = headers
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(_PathToken)
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

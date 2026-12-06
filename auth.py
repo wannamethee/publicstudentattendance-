@@ -237,6 +237,13 @@ def client_ip(request) -> str:
     made-up address with each guess and never be throttled.
     """
     peer = request.client.host if request.client else "?"
+    import cloud_mode
+    if cloud_mode.is_cloud():
+        # Cloud host: every request comes from the host's proxy, so the peer is the proxy for everyone. Count by the
+        # entry the proxy added (counted from the right; entries to its left were sent by the client).
+        fwd = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        hops = cloud_mode.proxy_hops()
+        return fwd[-hops] if len(fwd) >= hops else (fwd[0] if fwd else peer)
     if peer in ("127.0.0.1", "::1", "localhost"):
         fwd = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
         if fwd:
@@ -250,6 +257,7 @@ READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 # Needed before anyone logs in (login screen: theme, logo, semesters)
 PUBLIC_GET = [
     r"/api/health",
+    r"/api/v1/server-status",                    # which of the two servers is active (failover.py)
     r"/api/v1/current-semester",
     r"/api/v1/settings/school-theme",
     r"/api/v1/settings/school-logo(/info)?",

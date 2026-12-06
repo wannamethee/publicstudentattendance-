@@ -1,0 +1,27 @@
+# Allow-list: the image gets program files only. The program folder on the school PC also holds the database,
+# student photos, ปพ.5 files and secrets: none of that may end up in an image.
+*
+
+!*.py
+!requirements.txt
+!template_*.xlsx
+!thai_glyph_labels.json
+!LICENSE
+!deploy/linux/fonts/
+!deploy/linux/60-school-thai-fonts.conf
+!frontend/build/web/
+
+# never, even if a rule above would let it in
+auth_secret.txt
+gemini_api_key.txt
+supabase_backup.env
+ngrok_*.txt
+*.db
+*.db-*
+template_*.before_*.xlsx
+frontend/build/web/**/*.gz
+frontend/build/web/**/*.gz.tmp
+**/__pycache__
+scratchpad_*.py
+update_scores.py
+apply_attendance_admin_lock.py

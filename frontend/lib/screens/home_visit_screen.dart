@@ -6,6 +6,7 @@ import '../models/semester_config.dart';
 import '../models/class_advisor.dart';
 import '../utils/app_theme.dart';
 import '../widgets/app_3d_button.dart';
+import 'package:frontend/services/backend.dart';
 
 class HomeVisitScreen extends StatefulWidget {
   final ApiService apiService;
@@ -446,7 +447,7 @@ class _HomeVisitScreenState extends State<HomeVisitScreen> with SingleTickerProv
                       ),
                     ),
                     Flexible(
-                      child: Image.network(
+                      child: Image.network(headers: Backend.imageHeaders, 
                         photoUrl,
                         fit: BoxFit.contain,
                         loadingBuilder: (c, child, progress) => progress == null
@@ -1189,7 +1190,7 @@ class _HomeVisitScreenState extends State<HomeVisitScreen> with SingleTickerProv
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        Image.network(
+                                        Image.network(headers: Backend.imageHeaders, 
                                           photoUrl,
                                           fit: BoxFit.cover,
                                           errorBuilder: (ctx, err, stack) => const Center(
@@ -1626,7 +1627,7 @@ class _HomeVisitScreenState extends State<HomeVisitScreen> with SingleTickerProv
             height: 160,
             child: hasPhoto
                 ? ClipRRect(
-                    child: Image.network(
+                    child: Image.network(headers: Backend.imageHeaders, 
                       photoUrl!,
                       fit: BoxFit.cover,
                       errorBuilder: (ctx, err, stack) => const Center(

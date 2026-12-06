@@ -9,17 +9,21 @@ import '../models/class_advisor.dart';
 import '../models/logged_in_teacher.dart';
 import '../models/school_theme_config.dart';
 import 'host_page.dart';
+import 'backend.dart';
 
 import 'package:flutter/foundation.dart';
 
 class ApiService {
-  String baseUrl;
+  /// The active server (backend.dart): the page's own server normally; the other one after a failover, or both
+  /// servers' address when the page lives on another site. Set only by the settings screen's manual address.
+  String? _baseOverride;
+  String get baseUrl => _baseOverride ?? Backend.base;
+  set baseUrl(String value) => _baseOverride = value;
 
-  ApiService({String? baseUrl})
-      : baseUrl = baseUrl ??
-            (kIsWeb && Uri.base.origin.isNotEmpty && !Uri.base.origin.startsWith('file:')
-                ? Uri.base.origin
-                : 'http://localhost:8000');
+  /// The server address without the login prefix (to show on screen).
+  String get serverAddress => _baseOverride ?? Backend.current;
+
+  ApiService({String? baseUrl}) : _baseOverride = baseUrl;
 
   /// Check if the backend server is reachable
   Future<bool> checkHealth() async {
@@ -1796,6 +1800,9 @@ class ApiService {
     if (response.statusCode != 200) {
       throw Exception('ไม่สามารถเข้าใช้งานในฐานะบุคคลทั่วไปได้');
     }
+    try {
+      await Backend.setToken(jsonDecode(utf8.decode(response.bodyBytes))['token']?.toString());
+    } catch (_) {}
     final guest = LoggedInTeacher.guest();
     currentUserNotifier.value = guest;
     return guest;
@@ -1820,6 +1827,7 @@ class ApiService {
       throw Exception(body['detail'] ?? 'รหัสครูหรือรหัสใช้งานไม่ถูกต้อง');
     }
 
+    await Backend.setToken(body['token']?.toString()); // the login for the other server / another site
     final teacherData = body['teacher'] as Map<String, dynamic>;
     final teacher = LoggedInTeacher.fromJson(
       teacherData,
@@ -1849,6 +1857,7 @@ class ApiService {
     if (response.statusCode != 200) {
       throw Exception(body['detail'] ?? 'รหัสประจำตัวนักเรียนหรือรหัสผ่านไม่ถูกต้อง');
     }
+    await Backend.setToken(body['token']?.toString());
     final student = LoggedInTeacher.fromJson(Map<String, dynamic>.from(body['teacher'] as Map));
     currentUserNotifier.value = student;
     return student;
@@ -2336,6 +2345,7 @@ class ApiService {
     try {
       await http.post(Uri.parse('$baseUrl/api/v1/auth/logout'));
     } catch (_) {}
+    await Backend.setToken(null);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('saved_teacher_pin');
@@ -3240,6 +3250,15 @@ class ApiService {
     return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
+  /// ดึงข้อมูลประจำโรงเรียน ค่าเริ่มต้นของครู การลาครั้งสุดท้าย และสถิติลามาแล้วสำหรับเติมฟอร์มอัตโนมัติ
+  Future<Map<String, dynamic>> getLeaveFormContext({String? teacherCode, int? excludeId}) async {
+    final query = <String, String>{};
+    if (teacherCode != null && teacherCode.isNotEmpty) query['teacher_code'] = teacherCode;
+    if (excludeId != null && excludeId > 0) query['exclude_id'] = '$excludeId';
+    final r = await _examRequest('GET', '/api/v1/leaves/form-context', query: query.isEmpty ? null : query);
+    return Map<String, dynamic>.from((r['data'] as Map?) ?? const {});
+  }
+
   /// Create a new leave or late arrival request
   Future<Map<String, dynamic>> createLeave({
     required String leaveType,
@@ -3250,6 +3269,20 @@ class ApiService {
     String? contactPhone,
     String? teacherCode,
     String? teacherName,
+    String? writtenAt,
+    String? writtenDate,
+    String? subject,
+    String? position,
+    String? contactAddress,
+    String? lastLeaveType,
+    String? lastLeaveStart,
+    String? lastLeaveEnd,
+    int? lastLeaveDays,
+    String? receiptNo,
+    String? receiptDate,
+    String? receiptTime,
+    String? receivedBy,
+    String? reviewerNote,
   }) async {
     final uri = Uri.parse('$baseUrl/api/v1/leaves');
     final Map<String, dynamic> bodyMap = {
@@ -3260,12 +3293,23 @@ class ApiService {
       'reason': reason,
       'contact_phone': contactPhone,
     };
-    if (teacherCode != null && teacherCode.isNotEmpty) {
-      bodyMap['teacher_code'] = teacherCode;
-    }
-    if (teacherName != null && teacherName.isNotEmpty) {
-      bodyMap['teacher_name'] = teacherName;
-    }
+    if (teacherCode != null && teacherCode.isNotEmpty) bodyMap['teacher_code'] = teacherCode;
+    if (teacherName != null && teacherName.isNotEmpty) bodyMap['teacher_name'] = teacherName;
+    if (writtenAt != null) bodyMap['written_at'] = writtenAt;
+    if (writtenDate != null) bodyMap['written_date'] = writtenDate;
+    if (subject != null) bodyMap['subject'] = subject;
+    if (position != null) bodyMap['position'] = position;
+    if (contactAddress != null) bodyMap['contact_address'] = contactAddress;
+    if (lastLeaveType != null) bodyMap['last_leave_type'] = lastLeaveType;
+    if (lastLeaveStart != null) bodyMap['last_leave_start'] = lastLeaveStart;
+    if (lastLeaveEnd != null) bodyMap['last_leave_end'] = lastLeaveEnd;
+    if (lastLeaveDays != null) bodyMap['last_leave_days'] = lastLeaveDays;
+    if (receiptNo != null) bodyMap['receipt_no'] = receiptNo;
+    if (receiptDate != null) bodyMap['receipt_date'] = receiptDate;
+    if (receiptTime != null) bodyMap['receipt_time'] = receiptTime;
+    if (receivedBy != null) bodyMap['received_by'] = receivedBy;
+    if (reviewerNote != null) bodyMap['reviewer_note'] = reviewerNote;
+
     final response = await http.post(
       uri,
       headers: {'Content-Type': 'application/json'},
@@ -3286,6 +3330,20 @@ class ApiService {
     String? expectedArrivalTime,
     String? reason,
     String? contactPhone,
+    String? writtenAt,
+    String? writtenDate,
+    String? subject,
+    String? position,
+    String? contactAddress,
+    String? lastLeaveType,
+    String? lastLeaveStart,
+    String? lastLeaveEnd,
+    int? lastLeaveDays,
+    String? receiptNo,
+    String? receiptDate,
+    String? receiptTime,
+    String? receivedBy,
+    String? reviewerNote,
   }) async {
     final uri = Uri.parse('$baseUrl/api/v1/leaves/$leaveId');
     final Map<String, dynamic> bodyMap = {};
@@ -3295,6 +3353,20 @@ class ApiService {
     if (expectedArrivalTime != null) bodyMap['expected_arrival_time'] = expectedArrivalTime;
     if (reason != null) bodyMap['reason'] = reason;
     if (contactPhone != null) bodyMap['contact_phone'] = contactPhone;
+    if (writtenAt != null) bodyMap['written_at'] = writtenAt;
+    if (writtenDate != null) bodyMap['written_date'] = writtenDate;
+    if (subject != null) bodyMap['subject'] = subject;
+    if (position != null) bodyMap['position'] = position;
+    if (contactAddress != null) bodyMap['contact_address'] = contactAddress;
+    if (lastLeaveType != null) bodyMap['last_leave_type'] = lastLeaveType;
+    if (lastLeaveStart != null) bodyMap['last_leave_start'] = lastLeaveStart;
+    if (lastLeaveEnd != null) bodyMap['last_leave_end'] = lastLeaveEnd;
+    if (lastLeaveDays != null) bodyMap['last_leave_days'] = lastLeaveDays;
+    if (receiptNo != null) bodyMap['receipt_no'] = receiptNo;
+    if (receiptDate != null) bodyMap['receipt_date'] = receiptDate;
+    if (receiptTime != null) bodyMap['receipt_time'] = receiptTime;
+    if (receivedBy != null) bodyMap['received_by'] = receivedBy;
+    if (reviewerNote != null) bodyMap['reviewer_note'] = reviewerNote;
 
     final response = await http.put(
       uri,
@@ -3351,6 +3423,23 @@ class ApiService {
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       throw Exception(body['detail'] ?? 'ไม่สามารถอัปเดตสถานะการลาได้');
     }
+  }
+
+  /// สรุปสถิติการลาและขอเข้าสายรายบุคคล (1 แถวต่อครู 1 ท่าน) แบ่งตามรายเดือน (mode='month') หรือรายภาคเรียน (mode='term')
+  Future<Map<String, dynamic>> getPeriodLeaveSummary({
+    String mode = 'month',
+    String? term,
+    String? year,
+    String? month,
+    String? teacherCode,
+  }) async {
+    final q = <String, String>{'mode': mode};
+    if (term != null && term.isNotEmpty) q['term'] = term;
+    if (year != null && year.isNotEmpty) q['year'] = year;
+    if (month != null && month.isNotEmpty) q['month'] = month;
+    if (teacherCode != null && teacherCode.isNotEmpty) q['teacher_code'] = teacherCode;
+    final r = await _examRequest('GET', '/api/v1/leaves/period-summary', query: q);
+    return Map<String, dynamic>.from((r['data'] as Map?) ?? const {});
   }
 
   /// Get leaves summary grouped by teacher for Director / Admin Dashboard

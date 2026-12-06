@@ -22,7 +22,7 @@ only reads); any other teacher sees only their own row and asks for ขส / ล
 are entered by the personnel head or an admin. The director has no row.
 """
 import json
-import sqlite3
+import pgcompat as sqlite3
 from datetime import date, datetime, time
 from typing import Any, Dict, List, Optional
 
@@ -32,7 +32,7 @@ import leave_manager
 DB = "school_archive.db"
 DAY_STARTS = time(6, 0)              # every teacher is "มา" from this time on a school day
 MARKS = ("ส", "ร")
-LEAVE_SYMBOL = {"ลากิจ": "ล", "ลาป่วย": "ล", "ขอเข้าสาย": "ขส"}
+LEAVE_SYMBOL = {"ลากิจ": "ล", "ลาป่วย": "ล", "ลาคลอด": "ล", "ลาอุปสมบท": "ล", "ขอเข้าสาย": "ขส"}
 IGNORED_LEAVE_STATUS = ("rejected", "cancelled")
 
 SCHEMA = """
@@ -54,6 +54,7 @@ def ensure(conn) -> None:
         stmt = " ".join(ln.split("--")[0] for ln in stmt.splitlines()).strip()
         if stmt:
             conn.execute(stmt)
+    leave_manager.migrate_leave_columns(conn)
 
 
 def _connect(db_path: str):
@@ -188,9 +189,14 @@ def build_grid(term: str, year: str, only_code: Optional[str] = None, now: Optio
 
 def _summary(status: List[str], info: List[Any], counted: List[bool], first: int, last: int) -> Dict[str, int]:
     """Counts for the day-slots first..last (inclusive), only days that have started.
-    มา = school days so far that are not ล (ส, ขส and ร count as มา too)."""
+    มา = school days so far that are not ล (ส, ขส and ร count as มา too).
+    การลานับจำนวนครั้งอ้างอิงตามใบลา (distinct leave_id): ลาต่อเนื่องหลายวันในใบลาเดียวกันนับเป็น 1 ครั้ง."""
     n = {"/": 0, "ส": 0, "ขส": 0, "ล": 0, "ร": 0}
-    days = kij = puay = 0
+    days = kij = puay = other_lv = 0
+    seen_all = set()
+    seen_kij = set()
+    seen_puay = set()
+    seen_other = set()
     for i in range(first, last + 1):
         if not counted[i]:
             continue
@@ -199,10 +205,34 @@ def _summary(status: List[str], info: List[Any], counted: List[bool], first: int
         if s in n:
             n[s] += 1
         if s == "ล" and isinstance(info[i], dict):
-            kij += info[i].get("leave_type") == "ลากิจ"
-            puay += info[i].get("leave_type") == "ลาป่วย"
-    return {"school_days": days, "present": days - n["ล"], "on_time": n["/"], "late": n["ส"],
-            "late_request": n["ขส"], "leave": n["ล"], "leave_kij": kij, "leave_puay": puay, "official": n["ร"]}
+            lt = info[i].get("leave_type")
+            lid = info[i].get("leave_id", f"slot-{i}")
+            seen_all.add(lid)
+            if lt == "ลากิจ":
+                kij += 1
+                seen_kij.add(lid)
+            elif lt == "ลาป่วย":
+                puay += 1
+                seen_puay.add(lid)
+            else:
+                other_lv += 1
+                seen_other.add(lid)
+    return {
+        "school_days": days,
+        "present": days - n["ล"],
+        "on_time": n["/"],
+        "late": n["ส"],
+        "late_request": n["ขส"],
+        "leave": n["ล"],
+        "leave_times": len(seen_all),
+        "leave_kij": kij,
+        "leave_kij_times": len(seen_kij),
+        "leave_puay": puay,
+        "leave_puay_times": len(seen_puay),
+        "leave_other": other_lv,
+        "leave_other_times": len(seen_other),
+        "official": n["ร"],
+    }
 
 
 def _periods(dates: List[str], holidays, counted: List[bool]):
@@ -363,12 +393,18 @@ def period_report_html(grid: Dict[str, Any], period: str, index: Optional[int], 
         return str(v) if v else "–"
 
     body = ""
-    tot = {"school_days": 0, "present": 0, "late": 0, "late_request": 0, "leave": 0, "official": 0}
+    tot = {
+        "school_days": 0, "present": 0, "late": 0, "late_request": 0,
+        "leave": 0, "leave_times": 0,
+        "leave_kij": 0, "leave_kij_times": 0,
+        "leave_puay": 0, "leave_puay_times": 0,
+        "official": 0,
+    }
     who = {k: 0 for k in ("late", "late_request", "leave", "official")}
     for no, r in enumerate(rows, 1):
         s = summ(r)
         for k in tot:
-            tot[k] += s[k]
+            tot[k] += s.get(k, 0)
         for k in who:
             who[k] += 1 if s[k] > 0 else 0
         cells = ""
@@ -378,8 +414,13 @@ def period_report_html(grid: Dict[str, Any], period: str, index: Optional[int], 
                 if m["elapsed"] == 0:
                     cells += '<td class="muted">ยังไม่ถึง</td>'
                     continue
-                parts = [f"{sym}{ms[key]}" for sym, key in
-                         (("ส", "late"), ("ขส", "late_request"), ("ล", "leave"), ("ร", "official")) if ms[key]]
+                parts = []
+                for sym, key in (("ส", "late"), ("ขส", "late_request"), ("ล", "leave"), ("ร", "official")):
+                    if ms[key]:
+                        if sym == "ล":
+                            parts.append(f"ล{ms.get('leave_times', 1)}ค/{ms['leave']}ว")
+                        else:
+                            parts.append(f"{sym}{ms[key]}")
                 cells += f"<td>{' '.join(parts) if parts else '✓'}</td>"
         else:
             for i in range(first, last + 1):
@@ -389,7 +430,19 @@ def period_report_html(grid: Dict[str, Any], period: str, index: Optional[int], 
                 else:
                     cells += f'<td class="{"sx" if st not in ("", "/") else "s"}">{esc(st)}</td>'
         present = f"{s['present']}/{s['school_days']}" if s["school_days"] else "–"
-        leave = n(s["leave"]) + (f" <small>(กิจ {s['leave_kij']} ป่วย {s['leave_puay']})</small>" if s["leave"] else "")
+        if s["leave"]:
+            sub_parts = []
+            if s.get("leave_puay"):
+                sub_parts.append(f"ป่วย {s.get('leave_puay_times', 1)} ครั้ง ({s['leave_puay']} วัน)")
+            if s.get("leave_kij"):
+                sub_parts.append(f"กิจ {s.get('leave_kij_times', 1)} ครั้ง ({s['leave_kij']} วัน)")
+            if s.get("leave_other"):
+                sub_parts.append(f"อื่นๆ {s.get('leave_other_times', 1)} ครั้ง ({s['leave_other']} วัน)")
+            leave = f"{s.get('leave_times', 1)} ครั้ง ({s['leave']} วัน)" + (
+                f"<br><small>{' • '.join(sub_parts)}</small>" if sub_parts else ""
+            )
+        else:
+            leave = "–"
         body += (f'<tr><td>{no}</td><td class="name">{esc(r["teacher_name"])}</td>{cells}'
                  f'<td class="t">{present}</td><td class="t">{n(s["late"])}</td><td class="t">{n(s["late_request"])}</td>'
                  f'<td class="t">{leave}</td><td class="t">{n(s["official"])}</td></tr>')
@@ -398,10 +451,15 @@ def period_report_html(grid: Dict[str, Any], period: str, index: Optional[int], 
 
     if tot["school_days"]:
         rate = f"{tot['present'] * 100 / tot['school_days']:.1f}%"
-        overview = (f"มาปฏิบัติงาน <b>{rate}</b> ({tot['present']} จาก {tot['school_days']} วัน-คน) • "
-                    f"มาสาย {tot['late']} ครั้ง ({who['late']} คน) • "
-                    f"ขอเข้าสาย {tot['late_request']} ครั้ง ({who['late_request']} คน) • "
-                    f"ลา {tot['leave']} วัน ({who['leave']} คน) • ไปราชการ {tot['official']} วัน ({who['official']} คน)")
+        overview = (
+            f"มาปฏิบัติงาน <b>{rate}</b> ({tot['present']} จาก {tot['school_days']} วัน-คน) • "
+            f"มาสาย {tot['late']} ครั้ง ({who['late']} คน) • "
+            f"ขอเข้าสาย {tot['late_request']} ครั้ง ({who['late_request']} คน) • "
+            f"ลา {tot['leave_times']} ครั้ง รวม {tot['leave']} วัน "
+            f"(ลาป่วย {tot['leave_puay_times']} ครั้ง {tot['leave_puay']} วัน, "
+            f"ลากิจ {tot['leave_kij_times']} ครั้ง {tot['leave_kij']} วัน • ผู้ลา {who['leave']} คน) • "
+            f"ไปราชการ {tot['official']} วัน ({who['official']} คน)"
+        )
     else:
         overview = "ช่วงนี้ยังไม่ถึง จึงยังไม่มีข้อมูลการมาปฏิบัติงาน"
     counted = [i for i in range(first, last + 1) if i not in holidays and _counts_today(dates[i], now)]

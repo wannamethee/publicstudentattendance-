@@ -48,6 +48,7 @@ import 'scores_screen.dart';
 
 
 import '../utils/format_utils.dart';
+import 'package:frontend/services/backend.dart';
 
 
 
@@ -21702,7 +21703,7 @@ class _CourseVerifyAndPrintDialogState extends State<_CourseVerifyAndPrintDialog
 
 
 
-              child: Image.network(
+              child: Image.network(headers: Backend.imageHeaders, 
 
 
 
@@ -23246,7 +23247,7 @@ class _CourseVerifyAndPrintDialogState extends State<_CourseVerifyAndPrintDialog
               ),
               alignment: isLogo || rotated || lab != null ? Alignment.center : alignment,
               child: isLogo
-                  ? Image.network(
+                  ? Image.network(headers: Backend.imageHeaders, 
                       widget.apiService.getSchoolLogoUrl(),
                       height: 64,
                       fit: BoxFit.contain,

@@ -25,7 +25,7 @@ import os
 import shlex
 import shutil
 import socket
-import sqlite3
+import pgcompat as sqlite3
 import subprocess
 import sys
 import tarfile

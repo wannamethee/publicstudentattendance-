@@ -533,12 +533,17 @@ class TeacherDashboardViewState extends State<TeacherDashboardView> {
     return [
       for (var k = 0; k < items.length; k++)
         () {
-          var leave = 0, late = 0, req = 0;
+          var leave = 0, leaveTimes = 0, puayD = 0, puayT = 0, kijD = 0, kijT = 0, late = 0, req = 0;
           for (final r in rows) {
             final list = (r[key] as List?) ?? const [];
             if (k >= list.length) continue;
             final s = list[k] as Map;
             leave += (s['leave'] as num?)?.toInt() ?? 0;
+            leaveTimes += (s['leave_times'] as num?)?.toInt() ?? 0;
+            puayD += (s['leave_puay'] as num?)?.toInt() ?? 0;
+            puayT += (s['leave_puay_times'] as num?)?.toInt() ?? 0;
+            kijD += (s['leave_kij'] as num?)?.toInt() ?? 0;
+            kijT += (s['leave_kij_times'] as num?)?.toInt() ?? 0;
             late += (s['late'] as num?)?.toInt() ?? 0;
             req += (s['late_request'] as num?)?.toInt() ?? 0;
           }
@@ -549,6 +554,11 @@ class TeacherDashboardViewState extends State<TeacherDashboardView> {
                 ? 'สัปดาห์ที่ ${k + 1} (${thaiShortDate(it['start'].toString())} – ${thaiShortDate(it['end'].toString())})'
                 : '${monthFullThai[(it['month'] as num).toInt()]} ${(it['year'] as num).toInt() + 543}',
             leave: leave,
+            leaveTimes: leaveTimes,
+            puayDays: puayD,
+            puayTimes: puayT,
+            kijDays: kijD,
+            kijTimes: kijT,
             late: late,
             lateRequest: req,
             reached: ((it['elapsed'] as num?) ?? 0) > 0,
@@ -562,6 +572,11 @@ class _TrendGroup {
   final String label;
   final String tooltip;
   final int leave;
+  final int leaveTimes;
+  final int puayDays;
+  final int puayTimes;
+  final int kijDays;
+  final int kijTimes;
   final int late;
   final int lateRequest;
   final bool reached;
@@ -569,6 +584,11 @@ class _TrendGroup {
     required this.label,
     required this.tooltip,
     required this.leave,
+    required this.leaveTimes,
+    required this.puayDays,
+    required this.puayTimes,
+    required this.kijDays,
+    required this.kijTimes,
     required this.late,
     required this.lateRequest,
     required this.reached,
@@ -603,7 +623,7 @@ class _TrendChart extends StatelessWidget {
       return Expanded(
         child: Tooltip(
           message: g.reached
-              ? '${g.tooltip}\nลา ${g.leave} วัน • มาสาย ${g.late} • ขอเข้าสาย ${g.lateRequest}'
+              ? '${g.tooltip}\nลา ${g.leaveTimes} ครั้ง (รวม ${g.leave} วัน) [ป่วย ${g.puayTimes} ครั้ง/${g.puayDays} วัน • กิจ ${g.kijTimes} ครั้ง/${g.kijDays} วัน]\nมาสาย ${g.late} ครั้ง • ขอเข้าสาย ${g.lateRequest} ครั้ง'
               : '${g.tooltip}\nยังไม่ถึง',
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -675,7 +695,18 @@ class _PersonChart extends StatelessWidget {
     for (var i = 0; i < rows.length; i++) {
       final s = period.summaryOf(rows[i]);
       int n(String k) => (s[k] as num?)?.toInt() ?? 0;
-      final p = _PersonBar(rows[i]['teacher_name'].toString(), n('leave'), n('late'), n('late_request'), i);
+      final p = _PersonBar(
+        rows[i]['teacher_name'].toString(),
+        n('leave'),
+        n('leave_times'),
+        n('leave_puay'),
+        n('leave_puay_times'),
+        n('leave_kij'),
+        n('leave_kij_times'),
+        n('late'),
+        n('late_request'),
+        i,
+      );
       if (p.total == 0) {
         zero.add(p.name);
       } else {
@@ -709,7 +740,9 @@ class _PersonChart extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
           child: Tooltip(
-            message: '${p.name}\nลา ${p.leave} วัน • มาสาย ${p.late} • ขอเข้าสาย ${p.lateRequest}',
+            message: '${p.name}\n'
+                'ลา ${p.leaveTimes} ครั้ง (รวม ${p.leave} วัน): ป่วย ${p.puayTimes} ครั้ง (${p.puayDays} วัน) • กิจ ${p.kijTimes} ครั้ง (${p.kijDays} วัน)\n'
+                'มาสาย ${p.late} ครั้ง • ขอเข้าสาย ${p.lateRequest} ครั้ง',
             child: Row(children: [
               SizedBox(
                 width: nameW,
@@ -718,13 +751,16 @@ class _PersonChart extends StatelessWidget {
               ),
               Expanded(
                 child: LayoutBuilder(builder: (context, c) {
-                  final unit = (c.maxWidth - 40) / maxV;
+                  final unit = (c.maxWidth - 95) / maxV;
+                  final summaryLabel = p.leave > 0
+                      ? 'ลา ${p.leaveTimes}ค(${p.leave}ว)${p.late + p.lateRequest > 0 ? " +${p.late + p.lateRequest}" : ""}'
+                      : '${p.total}';
                   return Row(children: [
                     seg('ล', p.leave, p.leave * unit - 2),
                     seg('ส', p.late, p.late * unit - 2),
                     seg('ขส', p.lateRequest, p.lateRequest * unit - 2),
                     const SizedBox(width: 4),
-                    Text('${p.total}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: _ink)),
+                    Text(summaryLabel, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: _ink)),
                   ]);
                 }),
               ),
@@ -746,10 +782,26 @@ class _PersonChart extends StatelessWidget {
 class _PersonBar {
   final String name;
   final int leave;
+  final int leaveTimes;
+  final int puayDays;
+  final int puayTimes;
+  final int kijDays;
+  final int kijTimes;
   final int late;
   final int lateRequest;
   final int order;
-  const _PersonBar(this.name, this.leave, this.late, this.lateRequest, this.order);
+  const _PersonBar(
+    this.name,
+    this.leave,
+    this.leaveTimes,
+    this.puayDays,
+    this.puayTimes,
+    this.kijDays,
+    this.kijTimes,
+    this.late,
+    this.lateRequest,
+    this.order,
+  );
   int get total => leave + late + lateRequest;
 }
 

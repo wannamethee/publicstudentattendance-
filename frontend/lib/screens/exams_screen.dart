@@ -13,6 +13,7 @@ import '../widgets/question_kinds.dart';
 import '../widgets/student_question_card.dart';
 import '../widgets/quiz_manager.dart';
 import '../widgets/slot_points.dart';
+import 'package:frontend/services/backend.dart';
 
 const examTypes = {'midterm': 'กลางภาค', 'final': 'ปลายภาค'};
 const choiceLetters = ['ก', 'ข', 'ค', 'ง', 'จ'];
@@ -2614,7 +2615,7 @@ class _AttemptReviewDialogState extends State<AttemptReviewDialog> {
                   onTap: () => _zoom(n),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
+                    child: Image.network(headers: Backend.imageHeaders, 
                       widget.apiService.teacherExamPhotoUrl(widget.courseCode, widget.term, widget.year, widget.examType, widget.studentId, n),
                       height: 180,
                       fit: BoxFit.contain,
@@ -2663,7 +2664,7 @@ class _AttemptReviewDialogState extends State<AttemptReviewDialog> {
         child: Stack(children: [
           InteractiveViewer(
             maxScale: 5,
-            child: Image.network(widget.apiService.teacherExamPhotoUrl(widget.courseCode, widget.term, widget.year, widget.examType, widget.studentId, name)),
+            child: Image.network(headers: Backend.imageHeaders, widget.apiService.teacherExamPhotoUrl(widget.courseCode, widget.term, widget.year, widget.examType, widget.studentId, name)),
           ),
           Positioned(right: 4, top: 4, child: IconButton.filledTonal(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx))),
         ]),

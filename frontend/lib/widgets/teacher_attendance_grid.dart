@@ -223,13 +223,38 @@ class PeriodTile {
           !reached ? 'ยังไม่ถึงช่วงนี้' : (v == 0 ? 'ไม่มีในช่วงนี้' : '${who(key)} คน$extra'));
     }
 
+    final leaveDays = sum('leave');
+    final leaveTimes = sum('leave_times');
+    final puayDays = sum('leave_puay');
+    final puayTimes = sum('leave_puay_times');
+    final kijDays = sum('leave_kij');
+    final kijTimes = sum('leave_kij_times');
+    final otherDays = sum('leave_other');
+    final otherTimes = sum('leave_other_times');
+
+    String leaveSub;
+    if (!reached) {
+      leaveSub = 'ยังไม่ถึงช่วงนี้';
+    } else if (leaveDays == 0) {
+      leaveSub = 'ไม่มีการลาในช่วงนี้';
+    } else {
+      leaveSub = 'ผู้ลา ${who('leave')} คน • ลาป่วย $puayTimes ครั้ง ($puayDays วัน) • ลากิจ $kijTimes ครั้ง ($kijDays วัน)';
+      if (otherDays > 0) leaveSub += ' • อื่นๆ $otherTimes ครั้ง ($otherDays วัน)';
+    }
+
     return [
       PeriodTile('/', 'มาปฏิบัติงาน', reached && personDays > 0 ? rate.toStringAsFixed(1) : '–', reached ? '%' : '',
           reached ? 'มา $present จาก $personDays (${period.elapsed} วัน × ${rows.length} คน)' : 'ยังไม่ถึงช่วงนี้',
           bar: reached && personDays > 0 ? rate : null),
       tc('ส', 'late', 'ครั้ง'),
       tc('ขส', 'late_request', 'ครั้ง'),
-      tc('ล', 'leave', 'วัน', ' • ลาป่วย ${sum('leave_puay')} • ลากิจ ${sum('leave_kij')}'),
+      PeriodTile(
+        'ล',
+        'ลา (ครั้ง / รวมวัน)',
+        reached ? '$leaveTimes' : '–',
+        reached ? 'ครั้ง (รวม $leaveDays วัน)' : '',
+        leaveSub,
+      ),
       tc('ร', 'official', 'วัน'),
     ];
   }
@@ -422,8 +447,10 @@ class _TeacherPeriodTableState extends State<TeacherPeriodTable> {
     return LayoutBuilder(builder: (context, c) {
       final wide = c.maxWidth >= 720;
       final nameW = wide ? 200.0 : 116.0;
-      final totW = wide ? 62.0 : 48.0;
-      final avail = c.maxWidth - nameW - (wide ? totW * 5 : 0) - 2;
+      final totW = wide ? 60.0 : 46.0;
+      final leaveTotW = wide ? 86.0 : 62.0;
+      final totalsTotalW = totW * 4 + leaveTotW;
+      final avail = c.maxWidth - nameW - (wide ? totalsTotalW : 0) - 2;
       double cellW;
       if (isWeek) {
         cellW = math.max(48, avail / 5);
@@ -442,14 +469,14 @@ class _TeacherPeriodTableState extends State<TeacherPeriodTable> {
                 child: Tooltip(
                   message: d[0] == 'มา' ? 'เรียงคนที่มาน้อยที่สุดขึ้นก่อน' : 'เรียงคนที่${TeacherMark.label[d[1]]}มากที่สุดขึ้นก่อน',
                   child: Container(
-                    width: totW,
+                    width: d[1] == 'ล' ? leaveTotW : totW,
                     height: _headH,
                     color: widget.sortKey == d[0] ? const Color(0xFFEDE9FE) : _headBg,
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       TeacherMarkBadge(d[1], size: 11.5),
                       const SizedBox(height: 3),
                       Text(
-                        '${wide ? TeacherMark.label[d[1]] : (d[0] == 'มา' ? 'มา' : d[1])}${widget.sortKey == d[0] ? (d[0] == 'มา' ? ' ▴' : ' ▾') : ''}',
+                        '${wide ? (d[1] == 'ล' ? 'ลา (ครั้ง/วัน)' : TeacherMark.label[d[1]]) : (d[0] == 'มา' ? 'มา' : d[1])}${widget.sortKey == d[0] ? (d[0] == 'มา' ? ' ▴' : ' ▾') : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.clip,
                         style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
@@ -462,21 +489,60 @@ class _TeacherPeriodTableState extends State<TeacherPeriodTable> {
 
       Widget totalsRow(Map<String, dynamic> s) {
         final days = _n(s, 'school_days');
-        Widget cell(String text, {bool strong = false, Color? bg, Color? color}) => Container(
-              width: totW,
+        Widget cell(String text, {double? width, bool strong = false, Color? bg, Color? color}) => Container(
+              width: width ?? totW,
               height: _rowH,
               alignment: Alignment.center,
               color: bg ?? Colors.white,
               child: Text(text,
                   style: TextStyle(fontSize: strong ? 15 : 14, fontWeight: strong ? FontWeight.w800 : FontWeight.w600, color: color ?? _ink)),
             );
+        Widget leaveCell() {
+          final lDays = _n(s, 'leave');
+          final lTimes = _n(s, 'leave_times');
+          if (lDays <= 0) {
+            return cell('–', width: leaveTotW, color: _lineStrong);
+          }
+          final pT = _n(s, 'leave_puay_times'), pD = _n(s, 'leave_puay');
+          final kT = _n(s, 'leave_kij_times'), kD = _n(s, 'leave_kij');
+          final tip = 'ลารวม $lTimes ครั้ง (รวม $lDays วัน)\n'
+              'ลาป่วย: $pT ครั้ง ($pD วัน)\n'
+              'ลากิจส่วนตัว: $kT ครั้ง ($kD วัน)';
+          return Tooltip(
+            message: tip,
+            child: Container(
+              width: leaveTotW,
+              height: _rowH,
+              alignment: Alignment.center,
+              color: TeacherMark.fill('ล'),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    wide ? '$lTimes ครั้ง' : '$lTimesค/$lDaysว',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: _ink, height: 1.15),
+                  ),
+                  if (wide)
+                    Text(
+                      '($lDays วัน)',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: TeacherMark.color('ล'), height: 1.15),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+
         return Row(children: [
           cell(days == 0 ? '–' : '${_n(s, 'present')}/$days', color: days == 0 ? _lineStrong : _ink),
           for (final sym in const ['ส', 'ขส', 'ล', 'ร'])
-            Builder(builder: (_) {
-              final v = _n(s, TeacherMark.summaryKey[sym]!);
-              return cell(v > 0 ? '$v' : '–', strong: v > 0, bg: v > 0 ? TeacherMark.fill(sym) : null, color: v > 0 ? _ink : _lineStrong);
-            }),
+            if (sym == 'ล')
+              leaveCell()
+            else
+              Builder(builder: (_) {
+                final v = _n(s, TeacherMark.summaryKey[sym]!);
+                return cell(v > 0 ? '$v' : '–', strong: v > 0, bg: v > 0 ? TeacherMark.fill(sym) : null, color: v > 0 ? _ink : _lineStrong);
+              }),
         ]);
       }
 
@@ -628,7 +694,12 @@ class _TeacherPeriodTableState extends State<TeacherPeriodTable> {
           content = Icon(Icons.check_rounded, size: 20, color: TeacherMark.color('/'), semanticLabel: 'มาตรงเวลาทุกวัน');
         } else {
           content = Wrap(spacing: 3, runSpacing: 2, alignment: WrapAlignment.center, children: [
-            for (final sym in pills) _countPill(sym, _n(s, TeacherMark.summaryKey[sym]!)),
+            for (final sym in pills)
+              _countPill(
+                sym,
+                _n(s, TeacherMark.summaryKey[sym]!),
+                extra: sym == 'ล' ? '${_n(s, 'leave_times')}ค/${_n(s, 'leave')}ว' : null,
+              ),
           ]);
         }
         return InkWell(
@@ -752,7 +823,7 @@ String _monthHeadSub(Map<String, dynamic> m) {
   return '$school วันเรียน';
 }
 
-Widget _countPill(String sym, int n) => Container(
+Widget _countPill(String sym, int n, {String? extra}) => Container(
       height: 22,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
@@ -763,7 +834,7 @@ Widget _countPill(String sym, int n) => Container(
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(sym, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: TeacherMark.color(sym))),
         const SizedBox(width: 2),
-        Text('$n', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _ink)),
+        Text(extra ?? '$n', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: _ink)),
       ]),
     );
 
@@ -906,7 +977,14 @@ class TeacherMyPeriodView extends StatelessWidget {
                     if (reached && pills.isEmpty)
                       Icon(Icons.check_rounded, size: 20, color: TeacherMark.color('/'), semanticLabel: 'มาตรงเวลาทุกวัน')
                     else
-                      Wrap(spacing: 4, children: [for (final sym in pills) _countPill(sym, _n(s, TeacherMark.summaryKey[sym]!))]),
+                      Wrap(spacing: 4, children: [
+                        for (final sym in pills)
+                          _countPill(
+                            sym,
+                            _n(s, TeacherMark.summaryKey[sym]!),
+                            extra: sym == 'ล' ? '${_n(s, 'leave_times')} ครั้ง (${_n(s, 'leave')} วัน)' : null,
+                          ),
+                      ]),
                   ]),
                 ),
               ),
@@ -951,7 +1029,7 @@ class TeacherMyPeriodView extends StatelessWidget {
             if (inf != null) {
               final t = inf['leave_type']?.toString() ?? TeacherMark.label[sym]!;
               final time = (inf['time'] ?? '').toString();
-              title = sym == 'ขส' ? 'ขอเข้าสาย${time.isNotEmpty ? ' ถึง $time น.' : ''}' : '$t $days วัน';
+              title = sym == 'ขส' ? 'ขอเข้าสาย${time.isNotEmpty ? ' ถึง $time น.' : ''}' : '$t • 1 ครั้ง (รวม $days วัน)';
             } else {
               title = TeacherMark.label[sym]!;
             }

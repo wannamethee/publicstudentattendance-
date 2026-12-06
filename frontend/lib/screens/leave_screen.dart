@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 import '../models/school_theme_config.dart';
 import '../widgets/teacher_attendance_grid.dart';
+import '../widgets/official_leave_form.dart';
 
 class LeaveScreen extends StatefulWidget {
   final ApiService apiService;
@@ -36,11 +36,18 @@ class _LeaveScreenState extends State<LeaveScreen> {
   // รายชื่อครูสำหรับตัวกรองในหน้ารายการลา
   List<Map<String, dynamic>> _allTeachers = [];
 
-  // View 2: รายการลาของครูทุกคน (หัวหน้างานบุคคล ผู้ดูแลระบบ ผู้อำนวยการ)
+  // View 2: สรุปรายบุคคล (รายเดือน / รายภาคเรียน) & จัดการรายการลา
   List<Map<String, dynamic>> _allLeaves = [];
   bool _isLoadingAllLeaves = false;
   String _selectedFilterTeacherCode = 'all'; // 'all' or teacher code
   String _allLeavesSearchQuery = '';
+  String _reportMode = 'month'; // 'month' | 'term'
+  String? _reportTerm;
+  String? _reportYear;
+  String? _reportMonth;
+  Map<String, dynamic>? _periodSummary;
+  bool _loadingPeriodSummary = false;
+  String? _periodSummaryError;
 
   /// ลงข้อมูลแทนครูคนอื่นได้: หัวหน้างานบุคคล / ผู้ดูแลระบบ
   bool get _canEditOthers => widget.apiService.isPersonnelHead || widget.apiService.isAdmin;
@@ -56,6 +63,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
     if (_seeAll) {
       _loadAllTeachers();
       _loadAllLeaves();
+      _loadPeriodSummary();
     }
   }
 
@@ -110,13 +118,6 @@ class _LeaveScreenState extends State<LeaveScreen> {
     }
   }
 
-  int _calculateDays(DateTime start, DateTime end) {
-    final s = DateTime(start.year, start.month, start.day);
-    final e = DateTime(end.year, end.month, end.day);
-    if (e.isBefore(s)) return 1;
-    return e.difference(s).inDays + 1;
-  }
-
   Future<void> _deleteLeave(int id, String type) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -162,9 +163,67 @@ class _LeaveScreenState extends State<LeaveScreen> {
     }
   }
 
-  Future<void> _printLeaveReport() async {
-    final url = '${widget.apiService.baseUrl}/api/v1/leaves/report-print?teacher_code=$_selectedFilterTeacherCode';
+  Future<void> _printSingleLeaveForm(int leaveId) async {
+    final url = '${widget.apiService.baseUrl}/api/v1/leaves/$leaveId/form-print';
     final uri = Uri.parse(url);
+    try {
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
+        await launchUrl(uri, mode: LaunchMode.platformDefault);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text('ไม่สามารถเปิดหน้าพิมพ์ใบลาได้: $e'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadPeriodSummary() async {
+    setState(() {
+      _loadingPeriodSummary = true;
+      _periodSummaryError = null;
+    });
+    try {
+      final data = await widget.apiService.getPeriodLeaveSummary(
+        mode: _reportMode,
+        term: _reportTerm,
+        year: _reportYear,
+        month: _reportMonth,
+        teacherCode: _selectedFilterTeacherCode,
+      );
+      if (mounted) {
+        setState(() {
+          _periodSummary = data;
+          _reportTerm = data['term']?.toString() ?? _reportTerm;
+          _reportYear = data['year']?.toString() ?? _reportYear;
+          _reportMonth = data['month']?.toString() ?? _reportMonth;
+          _loadingPeriodSummary = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _periodSummaryError = e.toString().replaceFirst('Exception: ', '');
+          _loadingPeriodSummary = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _printLeaveReport() async {
+    final q = <String, String>{
+      'mode': _reportMode,
+      'teacher_code': _selectedFilterTeacherCode,
+    };
+    if (_reportTerm != null && _reportTerm!.isNotEmpty) q['term'] = _reportTerm!;
+    if (_reportYear != null && _reportYear!.isNotEmpty) q['year'] = _reportYear!;
+    if (_reportMonth != null && _reportMonth!.isNotEmpty) q['month'] = _reportMonth!;
+    final uri = Uri.parse('${widget.apiService.baseUrl}/api/v1/leaves/report-print').replace(queryParameters: q);
     try {
       final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!launched) {
@@ -182,278 +241,72 @@ class _LeaveScreenState extends State<LeaveScreen> {
     }
   }
 
-  /// ฟอร์มเดิม (ประเภท วันที่ เวลา เหตุผล เบอร์โทร) เป็นป๊อปอัพ: แก้ไขรายการ หรือ create = บันทึกใหม่จากตาราง
-  /// คืนค่า true เมื่อบันทึกสำเร็จ
+  /// เปิดแบบฟอร์มใบลาราชการ (หรือแบบขอเข้าสาย) ในป๊อปอัพขนาดเต็ม: ใช้ทั้งบันทึกใหม่จากตารางและแก้ไขรายการเดิม
   Future<bool> _showLeaveFormDialog(Map<String, dynamic> item, {bool create = false, List<String>? types}) async {
-    final leaveId = item['id'] as int? ?? 0;
-    final teacherName = item['teacher_name']?.toString() ?? '';
-    String editType = item['leave_type']?.toString() ?? 'ลากิจ';
-    DateTime editStartDate = DateTime.tryParse(item['start_date']?.toString() ?? '') ?? DateTime.now();
-    DateTime editEndDate = DateTime.tryParse(item['end_date']?.toString() ?? '') ?? editStartDate;
-
-    TimeOfDay editTime = const TimeOfDay(hour: 9, minute: 0);
-    final rawTime = item['expected_arrival_time']?.toString() ?? item['late_time']?.toString();
-    if (rawTime != null && rawTime.contains(':')) {
-      final parts = rawTime.split(':');
-      editTime = TimeOfDay(hour: int.tryParse(parts[0]) ?? 9, minute: int.tryParse(parts[1]) ?? 0);
-    }
-
-    final editReasonController = TextEditingController(text: item['reason']?.toString() ?? '');
-    final editPhoneController = TextEditingController(text: item['contact_phone']?.toString() ?? item['phone']?.toString() ?? '');
-    bool isSaving = false;
     bool saved = false;
+    final onlyLate = types != null && types.length == 1 && types.first == 'ขอเข้าสาย';
+    final isLateRecord = !create && item['leave_type']?.toString() == 'ขอเข้าสาย';
 
     await showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (dialogCtx, setDialogState) {
-            final days = _calculateDays(editStartDate, editEndDate);
-
-            return AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: Row(
-                children: [
-                  const Icon(Icons.edit_note_rounded, color: Color(0xFFD97706), size: 24),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      create
-                          ? '${editType == 'ขอเข้าสาย' ? 'ขอเข้าสาย' : 'บันทึกการลา'}: $teacherName'
-                          : 'แก้ไขรายการลาของ: $teacherName',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
+      builder: (dialogCtx) {
+        return Dialog(
+          backgroundColor: const Color(0xFFF8FAFC),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+                    border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
                   ),
-                ],
-              ),
-              content: SizedBox(
-                width: 520,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      const Text('ประเภทการลา:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        children: (types ?? const ['ลากิจ', 'ลาป่วย', 'ขอเข้าสาย']).map((type) {
-                          final isSel = editType == type;
-                          return ChoiceChip(
-                            label: Text(type),
-                            selected: isSel,
-                            selectedColor: _getTypeColor(type),
-                            labelStyle: TextStyle(
-                              color: isSel ? Colors.white : const Color(0xFF1E293B),
-                              fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
-                            ),
-                            onSelected: (val) {
-                              if (val) setDialogState(() => editType = type);
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 14),
-
-                      if (editType == 'ขอเข้าสาย') ...[
-                        const Text('วันที่ขอเข้าสาย:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        const SizedBox(height: 6),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: editStartDate,
-                              firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                              lastDate: DateTime.now().add(const Duration(days: 365)),
-                            );
-                            if (picked != null) {
-                              setDialogState(() {
-                                editStartDate = picked;
-                                editEndDate = picked;
-                              });
-                            }
-                          },
-                          icon: const Icon(Icons.calendar_today_rounded, size: 16),
-                          label: Text(_formatThaiDate(DateFormat('yyyy-MM-dd').format(editStartDate))),
-                        ),
-                        const SizedBox(height: 10),
-                        const Text('เวลาที่คาดว่าจะมาถึง:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        const SizedBox(height: 6),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final picked = await showTimePicker(
-                              context: context,
-                              builder: (ctx, child) => MediaQuery(data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true), child: child!),
-                              initialTime: editTime,
-                            );
-                            if (picked != null) {
-                              setDialogState(() => editTime = picked);
-                            }
-                          },
-                          icon: const Icon(Icons.alarm_rounded, size: 16),
-                          label: Text('${editTime.hour.toString().padLeft(2, '0')}:${editTime.minute.toString().padLeft(2, '0')} น.'),
-                        ),
-                      ] else ...[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('ช่วงวันที่ลา:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF1F5F9),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text('1 ครั้ง ($days วัน)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: () async {
-                                  final picked = await showDatePicker(
-                                    context: context,
-                                    initialDate: editStartDate,
-                                    firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                                    lastDate: DateTime.now().add(const Duration(days: 365)),
-                                  );
-                                  if (picked != null) {
-                                    setDialogState(() {
-                                      editStartDate = picked;
-                                      if (editEndDate.isBefore(editStartDate)) {
-                                        editEndDate = editStartDate;
-                                      }
-                                    });
-                                  }
-                                },
-                                child: Text('เริ่ม: ${_formatThaiDate(DateFormat('yyyy-MM-dd').format(editStartDate))}'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: () async {
-                                  final picked = await showDatePicker(
-                                    context: context,
-                                    initialDate: editEndDate.isBefore(editStartDate) ? editStartDate : editEndDate,
-                                    firstDate: editStartDate,
-                                    lastDate: DateTime.now().add(const Duration(days: 365)),
-                                  );
-                                  if (picked != null) {
-                                    setDialogState(() => editEndDate = picked);
-                                  }
-                                },
-                                child: Text('ถึง: ${_formatThaiDate(DateFormat('yyyy-MM-dd').format(editEndDate))}'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-
-                      const Text('เหตุผลการลา / ขอเข้าสาย:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: editReasonController,
-                        maxLines: 3,
-                        decoration: InputDecoration(
-                          hintText: 'ระบุเหตุผล...',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                          contentPadding: const EdgeInsets.all(10),
+                      const Icon(Icons.description_outlined, color: Color(0xFF15803D), size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          create
+                              ? (onlyLate ? 'แจ้งขอเข้าสาย (ขส)' : 'แบบฟอร์มใบลาป่วย ลากิจส่วนตัว ลาคลอด และลาอุปสมบท')
+                              : 'แก้ไขข้อมูลการลา: ${item['teacher_name'] ?? ''}',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
                         ),
                       ),
-                      const SizedBox(height: 12),
-
-                      const Text('เบอร์โทรศัพท์ติดต่อ (ถ้ามี):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: editPhoneController,
-                        decoration: InputDecoration(
-                          hintText: 'เบอร์โทร...',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        ),
+                      IconButton(
+                        tooltip: 'ปิดหน้าต่าง',
+                        onPressed: () => Navigator.of(dialogCtx).pop(),
+                        icon: const Icon(Icons.close_rounded),
                       ),
                     ],
                   ),
                 ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: isSaving ? null : () => Navigator.pop(ctx),
-                  child: const Text('ยกเลิก'),
-                ),
-                FilledButton.icon(
-                  onPressed: isSaving ? null : () async {
-                    if (editReasonController.text.trim().isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('กรุณาระบุเหตุผล')),
-                      );
-                      return;
-                    }
-                    setDialogState(() => isSaving = true);
-                    try {
-                      final timeStr = '${editTime.hour.toString().padLeft(2, '0')}:${editTime.minute.toString().padLeft(2, '0')}';
-                      final sStr = DateFormat('yyyy-MM-dd').format(editStartDate);
-                      final eStr = DateFormat('yyyy-MM-dd').format(editEndDate);
-
-                      if (create) {
-                        final phone = editPhoneController.text.trim();
-                        await widget.apiService.createLeave(
-                          leaveType: editType,
-                          startDate: sStr,
-                          endDate: editType == 'ขอเข้าสาย' ? sStr : eStr,
-                          expectedArrivalTime: editType == 'ขอเข้าสาย' ? timeStr : null,
-                          reason: editReasonController.text.trim(),
-                          contactPhone: phone.isEmpty ? null : phone,
-                          teacherCode: item['teacher_code']?.toString(),
-                          teacherName: item['teacher_name']?.toString(),
-                        );
-                      } else {
-                        await widget.apiService.updateLeave(
-                          leaveId,
-                          leaveType: editType,
-                          startDate: sStr,
-                          endDate: editType == 'ขอเข้าสาย' ? sStr : eStr,
-                          expectedArrivalTime: editType == 'ขอเข้าสาย' ? timeStr : null,
-                          reason: editReasonController.text.trim(),
-                          contactPhone: editPhoneController.text.trim(),
-                        );
-                      }
-                      saved = true;
-                      if (mounted) {
-                        Navigator.of(context).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: const Color(0xFF15803D),
-                            content: Text(create ? 'บันทึก$editTypeของ $teacherName เรียบร้อยแล้ว' : 'แก้ไขข้อมูลเรียบร้อยแล้ว'),
-                          ),
-                        );
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: OfficialLeaveForm(
+                      apiService: widget.apiService,
+                      initialItem: item,
+                      isEdit: !create,
+                      initialMode: (onlyLate || isLateRecord) ? 'late' : 'leave',
+                      allowModeSwitch: !onlyLate,
+                      onCancel: () => Navigator.of(dialogCtx).pop(),
+                      onSaved: () {
+                        saved = true;
+                        Navigator.of(dialogCtx).pop();
                         _reloadAll();
-                      }
-                    } catch (e) {
-                      setDialogState(() => isSaving = false);
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: Colors.red.shade700,
-                            content: Text('${create ? 'บันทึก' : 'แก้ไข'}ไม่สำเร็จ: ${e.toString().replaceFirst('Exception: ', '')}'),
-                          ),
-                        );
-                      }
-                    }
-                  },
-                  icon: isSaving
-                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const Icon(Icons.save_rounded, size: 16),
-                  label: Text(create ? 'บันทึก' : 'บันทึกการแก้ไข'),
+                      },
+                    ),
+                  ),
                 ),
               ],
-            );
-          },
+            ),
+          ),
         );
       },
     );
@@ -463,9 +316,14 @@ class _LeaveScreenState extends State<LeaveScreen> {
   Color _getTypeColor(String type) {
     switch (type) {
       case 'ลากิจ':
+      case 'ลากิจส่วนตัว':
         return const Color(0xFFD97706); // Amber
       case 'ลาป่วย':
         return const Color(0xFF059669); // Emerald
+      case 'ลาคลอด':
+        return const Color(0xFFDB2777); // Rose/Pink
+      case 'ลาอุปสมบท':
+        return const Color(0xFFB45309); // Ochre/Saffron
       case 'ขอเข้าสาย':
         return const Color(0xFF2563EB); // Royal Blue
       default:
@@ -476,9 +334,14 @@ class _LeaveScreenState extends State<LeaveScreen> {
   IconData _getTypeIcon(String type) {
     switch (type) {
       case 'ลากิจ':
+      case 'ลากิจส่วนตัว':
         return Icons.business_center_rounded;
       case 'ลาป่วย':
         return Icons.healing_rounded;
+      case 'ลาคลอด':
+        return Icons.child_friendly_rounded;
+      case 'ลาอุปสมบท':
+        return Icons.temple_buddhist_rounded;
       case 'ขอเข้าสาย':
         return Icons.access_time_filled_rounded;
       default:
@@ -601,42 +464,58 @@ class _LeaveScreenState extends State<LeaveScreen> {
               Container(
                 color: Colors.white,
                 padding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 24, vertical: 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _buildTopNavButton(
+                child: LayoutBuilder(
+                  builder: (ctx, c) {
+                    final buttons = <Widget>[
+                      _buildTopNavButton(
                         index: 0,
                         icon: Icons.fact_check_rounded,
                         label: 'ตารางลงเวลาครู',
                         sublabel: _seeAll ? 'ภาพรวมการมาของครูทุกคนและรายบุคคล' : 'มา สาย ลา ของฉัน • แตะวันเพื่อขอลา/ขอเข้าสาย',
                         primaryColor: primaryColor,
                       ),
-                    ),
-                    if (!isDirector) ...[
-                      SizedBox(width: narrow ? 8 : 14),
-                      Expanded(
-                        child: _buildTopNavButton(
+                      if (!isDirector)
+                        _buildTopNavButton(
+                          index: 3,
+                          icon: Icons.description_rounded,
+                          label: isPersonnelHead ? 'เขียนใบลา (ตนเอง/แทนครู)' : 'เขียนใบลา / ขอเข้าสาย',
+                          sublabel: 'กรอกแบบฟอร์มใบลาราชการ • คำนวณตารางอัตโนมัติ',
+                          primaryColor: const Color(0xFF047857),
+                        ),
+                      if (!isDirector)
+                        _buildTopNavButton(
                           index: 1,
                           icon: Icons.query_stats_rounded,
                           label: 'สถิติวันลาของฉัน',
                           sublabel: 'สถิติวันลาสะสมและประวัติส่วนตัว',
                           primaryColor: primaryColor,
                         ),
-                      ),
-                    ],
-                    if (_seeAll) ...[
-                      SizedBox(width: narrow ? 8 : 14),
-                      Expanded(
-                        child: _buildTopNavButton(
+                      if (_seeAll)
+                        _buildTopNavButton(
                           index: 2,
                           icon: Icons.manage_accounts_rounded,
                           label: isPersonnelHead ? 'จัดการรายการลา & พิมพ์รายงาน' : 'รายการลา & พิมพ์รายงาน',
                           sublabel: isPersonnelHead ? 'แก้ไขคำขอลาแทนครู และพิมพ์รายงานสรุป' : 'ดูรายการลาของครูทุกคน และพิมพ์รายงาน',
                           primaryColor: const Color(0xFF15803D),
                         ),
-                      ),
-                    ],
-                  ],
+                    ];
+                    if (c.maxWidth < 920 && buttons.length > 2) {
+                      final colW = (c.maxWidth - 10) / 2;
+                      return Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [for (final b in buttons) SizedBox(width: colW - 0.01, child: b)],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        for (var i = 0; i < buttons.length; i++) ...[
+                          if (i > 0) SizedBox(width: narrow ? 8 : 12),
+                          Expanded(child: buttons[i]),
+                        ],
+                      ],
+                    );
+                  },
                 ),
               ),
               const Divider(height: 1, thickness: 1, color: Color(0xFFE2E8F0)),
@@ -645,27 +524,29 @@ class _LeaveScreenState extends State<LeaveScreen> {
               Expanded(
                 child: _currentView == 0
                     ? _buildAttendanceGridView(primaryColor)
-                    : _isLoading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _errorMessage != null
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.error_outline_rounded, size: 48, color: Colors.red.shade400),
-                                  const SizedBox(height: 12),
-                                  Text(_errorMessage!, style: const TextStyle(fontSize: 16)),
-                                  const SizedBox(height: 16),
-                                  FilledButton(onPressed: _loadMyLeaves, child: const Text('ลองใหม่')),
-                                ],
-                              ),
-                            ),
-                          )
-                        : _currentView == 1
-                            ? _buildStatsAndHistoryView(primaryColor)
-                            : _buildPersonnelHeadManagementView(primaryColor),
+                    : _currentView == 3
+                        ? _buildWriteLeaveFormView()
+                        : _isLoading
+                            ? const Center(child: CircularProgressIndicator())
+                            : _errorMessage != null
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.error_outline_rounded, size: 48, color: Colors.red.shade400),
+                                          const SizedBox(height: 12),
+                                          Text(_errorMessage!, style: const TextStyle(fontSize: 16)),
+                                          const SizedBox(height: 16),
+                                          FilledButton(onPressed: _loadMyLeaves, child: const Text('ลองใหม่')),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : _currentView == 1
+                                    ? _buildStatsAndHistoryView(primaryColor)
+                                    : _buildPersonnelHeadManagementView(primaryColor),
               ),
             ],
           ),
@@ -709,7 +590,10 @@ class _LeaveScreenState extends State<LeaveScreen> {
   /// หลังบันทึก / แก้ไข / ลบ: โหลดทุกส่วนที่ใช้ข้อมูลการลาใหม่
   void _reloadAll() {
     _loadMyLeaves();
-    if (_seeAll) _loadAllLeaves();
+    if (_seeAll) {
+      _loadAllLeaves();
+      _loadPeriodSummary();
+    }
     _loadGrid();
   }
 
@@ -757,15 +641,15 @@ class _LeaveScreenState extends State<LeaveScreen> {
     return find();
   }
 
-  /// เปิดฟอร์มเดิม (ป๊อปอัพ) เพื่อบันทึก ขส หรือ ล ของครูในแถวนั้น เริ่มที่วันที่แตะ
+  /// เปิดแบบฟอร์มใบลาราชการ (ป๊อปอัพ) เพื่อบันทึก ขส หรือ ล ของครูในแถวนั้น เริ่มที่วันที่แตะ
   Future<void> _requestFromGrid(Map<String, dynamic> row, String date, String symbol) async {
     await _showLeaveFormDialog({
       'teacher_code': row['teacher_code'],
       'teacher_name': row['teacher_name'],
-      'leave_type': symbol == 'ขส' ? 'ขอเข้าสาย' : 'ลากิจ',
+      'leave_type': symbol == 'ขส' ? 'ขอเข้าสาย' : 'ลาป่วย',
       'start_date': date,
       'end_date': date,
-    }, create: true, types: symbol == 'ขส' ? const ['ขอเข้าสาย'] : const ['ลากิจ', 'ลาป่วย']);
+    }, create: true, types: symbol == 'ขส' ? const ['ขอเข้าสาย'] : const ['ลาป่วย', 'ลากิจ', 'ลาคลอด', 'ลาอุปสมบท']);
   }
 
   Future<void> _editFromGrid(dynamic leaveId) async {
@@ -883,8 +767,8 @@ class _LeaveScreenState extends State<LeaveScreen> {
                 status == 'ส' || status == 'ร' ? () => _setMark(row, date, '') : null),
             option('ส', 'มาสาย', isFuture ? 'ลงได้เฉพาะวันนี้หรือวันที่ผ่านมาแล้ว' : 'มาไม่ทันลงเวลา (ไม่ต้องกรอกรายละเอียด)',
                 isFuture || status == 'ส' ? null : () => _setMark(row, date, 'ส')),
-            option('ขส', 'ขอเข้าสาย', 'กรอกเวลาที่จะมาถึงและเหตุผล (ฟอร์มเดิม)', () => _requestFromGrid(row, date, 'ขส')),
-            option('ล', 'ลา (ลากิจ / ลาป่วย)', 'กรอกช่วงวันที่ลาและเหตุผล (ฟอร์มเดิม)', () => _requestFromGrid(row, date, 'ล')),
+            option('ขส', 'ขอเข้าสาย', 'กรอกเวลาที่จะมาถึงและเหตุผล', () => _requestFromGrid(row, date, 'ขส')),
+            option('ล', 'ลา (ป่วย / กิจส่วนตัว / คลอด / อุปสมบท)', 'เปิดแบบฟอร์มใบลาราชการ พร้อมคำนวณสถิติอัตโนมัติ', () => _requestFromGrid(row, date, 'ล')),
             option('ร', 'ไปราชการ', 'ไม่ต้องกรอกรายละเอียด', status == 'ร' ? null : () => _setMark(row, date, 'ร')),
           ]);
         } else if (isMine) {
@@ -893,7 +777,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
           } else {
             children.addAll([
               option('ขส', 'ขอเข้าสาย', 'กรอกเวลาที่จะมาถึงและเหตุผล', () => _requestFromGrid(row, date, 'ขส')),
-              option('ล', 'ลา (ลากิจ / ลาป่วย)', 'กรอกช่วงวันที่ลาและเหตุผล', () => _requestFromGrid(row, date, 'ล')),
+              option('ล', 'ลา (ป่วย / กิจส่วนตัว / คลอด / อุปสมบท)', 'เปิดแบบฟอร์มใบลาราชการ พร้อมคำนวณสถิติอัตโนมัติ', () => _requestFromGrid(row, date, 'ล')),
             ]);
           }
         } else {
@@ -961,14 +845,21 @@ class _LeaveScreenState extends State<LeaveScreen> {
     return Wrap(spacing: 10, runSpacing: 10, children: [
       chip('วันเรียนถึงวันนี้', '${n('school_days')} วัน', const Color(0xFF94A3B8)),
       chip('มา (/)', '${n('present')} วัน', TeacherMark.color('/'), sub: 'ตรงเวลา ${n('on_time')} วัน'),
-      chip('มาสาย (ส)', '${n('late')} วัน', TeacherMark.color('ส')),
+      chip('มาสาย (ส)', '${n('late')} ครั้ง', TeacherMark.color('ส')),
       chip('ขอเข้าสาย (ขส)', '${n('late_request')} ครั้ง', TeacherMark.color('ขส')),
-      chip('ลา (ล)', '${n('leave')} วัน', TeacherMark.color('ล'), sub: 'ลากิจ ${n('leave_kij')} • ลาป่วย ${n('leave_puay')}'),
+      chip('ลาป่วย', '${n('leave_puay_times')} ครั้ง', const Color(0xFF059669), sub: 'รวม ${n('leave_puay')} วัน'),
+      chip('ลากิจส่วนตัว', '${n('leave_kij_times')} ครั้ง', const Color(0xFFD97706), sub: 'รวม ${n('leave_kij')} วัน'),
+      chip(
+        'รวมการลา (ล)',
+        '${n('leave_times')} ครั้ง',
+        TeacherMark.color('ล'),
+        sub: 'รวมทั้งสิ้น ${n('leave')} วัน (ตามใบลา)',
+      ),
       chip('ไปราชการ (ร)', '${n('official')} วัน', TeacherMark.color('ร')),
     ]);
   }
 
-  /// รายบุคคล: สรุป + ทุกวันที่ไม่ใช่ "มา" ตามปกติ (ผู้อำนวยการ หัวหน้างานบุคคล ผู้ดูแลระบบ หรือครูดูของตัวเอง)
+  /// รายบุคคล: สรุป + ทุกวันที่ไม่ใช่ "มา" ตามปกติ (รวมวันลาต่อเนื่องของใบลาเดียวกันเป็น 1 ครั้ง)
   Future<void> _showTeacherDetail(Map<String, dynamic> row) async {
     final g = _grid;
     if (g == null) return;
@@ -979,20 +870,39 @@ class _LeaveScreenState extends State<LeaveScreen> {
     final code = row['teacher_code'].toString();
     if (_seeAll && _allLeaves.isEmpty) await _loadAllLeaves();
     if (!mounted) return;
-    final events = <Widget>[];
+    final grouped = <Map<String, dynamic>>[];
     for (var i = 0; i < dates.length && i < status.length; i++) {
       final st = status[i];
       if (st.isEmpty || st == '/') continue;
       final inf = info[i] is Map ? Map<String, dynamic>.from(info[i] as Map) : null;
+      final key = inf != null ? 'L${inf['leave_id']}' : 'M$i';
+      if (grouped.isNotEmpty && grouped.last['key'] == key) {
+        grouped.last['last'] = i;
+        grouped.last['days'] = (grouped.last['days'] as int) + 1;
+        continue;
+      }
+      grouped.add({'key': key, 'st': st, 'first': i, 'last': i, 'days': 1, 'inf': inf});
+    }
+    final events = <Widget>[];
+    for (final gItem in grouped) {
+      final st = gItem['st'] as String;
+      final first = gItem['first'] as int;
+      final last = gItem['last'] as int;
+      final days = gItem['days'] as int;
+      final inf = gItem['inf'] as Map<String, dynamic>?;
       Map<String, dynamic>? full;
       for (final l in [..._allLeaves, ..._myLeaves]) {
         if (inf != null && l['id'] == inf['leave_id']) full = l;
       }
+      final typeLabel = inf != null ? inf['leave_type'].toString() : (TeacherMark.label[st] ?? st);
       final parts = <String>[
-        if (inf != null) inf['leave_type'].toString() else TeacherMark.label[st] ?? st,
+        if (st == 'ล') '$typeLabel • 1 ครั้ง (รวม $days วัน)' else typeLabel,
         if (inf != null && (inf['time'] ?? '').toString().isNotEmpty) 'ถึง ${inf['time']} น.',
         if ((full?['reason'] ?? '').toString().isNotEmpty) full!['reason'].toString(),
       ];
+      final dateHeading = first == last
+          ? 'วัน${dayFullThai[first % 5]}ที่ ${thaiShortDate(dates[first])}${dates[first].compareTo(today) > 0 ? ' (ล่วงหน้า)' : ''}'
+          : 'วัน${dayFullThai[first % 5]}ที่ ${thaiShortDate(dates[first])} – วัน${dayFullThai[last % 5]}ที่ ${thaiShortDate(dates[last])}${dates[first].compareTo(today) > 0 ? ' (ล่วงหน้า)' : ''}';
       events.add(ListTile(
         dense: true,
         contentPadding: EdgeInsets.zero,
@@ -1001,8 +911,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
           backgroundColor: TeacherMark.fill(st),
           child: Text(st, style: TextStyle(fontSize: st.length > 1 ? 11 : 14, fontWeight: FontWeight.bold, color: TeacherMark.color(st))),
         ),
-        title: Text('วัน${dayFullThai[i % 5]}ที่ ${thaiShortDate(dates[i])}${dates[i].compareTo(today) > 0 ? ' (ล่วงหน้า)' : ''}',
-            style: const TextStyle(fontWeight: FontWeight.w600)),
+        title: Text(dateHeading, style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(parts.join(' • ')),
       ));
     }
@@ -1039,10 +948,12 @@ class _LeaveScreenState extends State<LeaveScreen> {
                 Navigator.pop(ctx);
                 setState(() {
                   _selectedFilterTeacherCode = _allTeachers.any((t) => t['teacher_code'] == code) ? code : 'all';
+                  _reportMode = 'term';
                   _currentView = 2;
                 });
+                _loadPeriodSummary();
               },
-              child: const Text('ดูรายการลาทั้งหมดของครูคนนี้'),
+              child: const Text('ดูสรุปการลารายบุคคลของครูคนนี้'),
             ),
           FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('ปิด')),
         ],
@@ -1270,12 +1181,26 @@ class _LeaveScreenState extends State<LeaveScreen> {
             !ok ? 'ยังไม่ถึงช่วงนี้' : (v == 0 ? 'ไม่มีในช่วงนี้' : 'ในช่วงนี้$extra'));
       }
 
+      final myLeaveDays = n(s, 'leave');
+      final myLeaveTimes = n(s, 'leave_times');
+      final myLeaveSub = !ok
+          ? 'ยังไม่ถึงช่วงนี้'
+          : (myLeaveDays == 0
+              ? 'ไม่มีการลาในช่วงนี้'
+              : 'ลาป่วย ${n(s, 'leave_puay_times')} ครั้ง (${n(s, 'leave_puay')} วัน) • ลากิจ ${n(s, 'leave_kij_times')} ครั้ง (${n(s, 'leave_kij')} วัน)');
+
       tiles = [
         PeriodTile('/', 'มาปฏิบัติงาน', ok ? '${n(s, 'present')}/${n(s, 'school_days')}' : '–', ok ? 'วัน' : '',
             ok ? 'ตรงเวลา ${n(s, 'on_time')} วัน' : 'ยังไม่ถึงช่วงนี้'),
         tc('ส', 'late', 'ครั้ง'),
         tc('ขส', 'late_request', 'ครั้ง'),
-        tc('ล', 'leave', 'วัน', ' • ป่วย ${n(s, 'leave_puay')} กิจ ${n(s, 'leave_kij')}'),
+        PeriodTile(
+          'ล',
+          'ลา (ครั้ง / รวมวัน)',
+          ok ? '$myLeaveTimes' : '–',
+          ok ? 'ครั้ง (รวม $myLeaveDays วัน)' : '',
+          myLeaveSub,
+        ),
         tc('ร', 'official', 'วัน'),
       ];
     }
@@ -1499,12 +1424,37 @@ class _LeaveScreenState extends State<LeaveScreen> {
   }
 
   // -------------------------------------------------------------
+  // VIEW 3: เขียนใบลาป่วย ลากิจส่วนตัว ลาคลอด ลาอุปสมบท / ขอเข้าสาย
+  // -------------------------------------------------------------
+  Widget _buildWriteLeaveFormView() {
+    final narrow = MediaQuery.of(context).size.width < 600;
+    return ListView(
+      padding: EdgeInsets.all(narrow ? 12 : 24),
+      children: [
+        OfficialLeaveForm(
+          apiService: widget.apiService,
+          onSaved: _reloadAll,
+        ),
+        const SizedBox(height: 32),
+      ],
+    );
+  }
+
+  // -------------------------------------------------------------
   // VIEW 1: สถิติวันลา จำนวนวันลา และประวัติเหตุผลของตัวเอง
   // -------------------------------------------------------------
   Widget _buildStatsAndHistoryView(Color primaryColor) {
-    final kijLeaves = _myLeaves.where((e) => e['leave_type'] == 'ลากิจ').toList();
-    final puayLeaves = _myLeaves.where((e) => e['leave_type'] == 'ลาป่วย').toList();
-    final lateLeaves = _myLeaves.where((e) => e['leave_type'] == 'ขอเข้าสาย').toList();
+    final activeLeaves = _myLeaves.where((e) {
+      final st = (e['status'] ?? 'pending').toString();
+      return st != 'rejected' && st != 'cancelled';
+    }).toList();
+
+    final kijLeaves = activeLeaves.where((e) => e['leave_type'] == 'ลากิจ').toList();
+    final puayLeaves = activeLeaves.where((e) => e['leave_type'] == 'ลาป่วย').toList();
+    final otherFullLeaves = activeLeaves
+        .where((e) => e['leave_type'] == 'ลาคลอด' || e['leave_type'] == 'ลาอุปสมบท')
+        .toList();
+    final lateLeaves = activeLeaves.where((e) => e['leave_type'] == 'ขอเข้าสาย').toList();
 
     final kijTimes = kijLeaves.length;
     final kijDays = kijLeaves.fold<int>(0, (sum, e) => sum + ((e['days_count'] as int?) ?? 1));
@@ -1512,9 +1462,12 @@ class _LeaveScreenState extends State<LeaveScreen> {
     final puayTimes = puayLeaves.length;
     final puayDays = puayLeaves.fold<int>(0, (sum, e) => sum + ((e['days_count'] as int?) ?? 1));
 
+    final otherTimes = otherFullLeaves.length;
+    final otherDays = otherFullLeaves.fold<int>(0, (sum, e) => sum + ((e['days_count'] as int?) ?? 1));
+
     final lateTimes = lateLeaves.length;
-    final totalLeaveTimes = kijTimes + puayTimes;
-    final totalLeaveDays = kijDays + puayDays;
+    final totalLeaveTimes = kijTimes + puayTimes + otherTimes;
+    final totalLeaveDays = kijDays + puayDays + otherDays;
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -1524,11 +1477,11 @@ class _LeaveScreenState extends State<LeaveScreen> {
           children: [
             Expanded(
               child: _buildSummaryCard(
-                title: 'สถิติลากิจสะสม',
+                title: 'สถิติลากิจส่วนตัวสะสม',
                 value: kijTimes > 0 ? '$kijTimes ครั้ง ($kijDays วัน)' : '0 ครั้ง (0 วัน)',
                 color: const Color(0xFFD97706),
                 icon: Icons.business_center_rounded,
-                subtitle: 'ลากิจ $kijTimes ครั้ง • สะสม $kijDays วัน',
+                subtitle: 'ลากิจส่วนตัว $kijTimes ครั้ง • สะสม $kijDays วัน',
               ),
             ),
             const SizedBox(width: 14),
@@ -1558,7 +1511,9 @@ class _LeaveScreenState extends State<LeaveScreen> {
                 value: totalLeaveTimes > 0 ? '$totalLeaveTimes ครั้ง ($totalLeaveDays วัน)' : '0 ครั้ง (0 วัน)',
                 color: const Color(0xFF7C3AED),
                 icon: Icons.date_range_rounded,
-                subtitle: 'ลากิจ + ลาป่วย รวมสะสม',
+                subtitle: otherTimes > 0
+                    ? 'ป่วย + กิจส่วนตัว + คลอด/อุปสมบท ($otherDays วัน)'
+                    : 'ลาป่วย + ลากิจส่วนตัว รวมสะสม',
               ),
             ),
           ],
@@ -1566,8 +1521,11 @@ class _LeaveScreenState extends State<LeaveScreen> {
         const SizedBox(height: 24),
 
         // 2. SECTION HEADER
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
           children: [
             const Text(
               'ประวัติการขอลาและขอเข้าสายของฉัน (พร้อมเหตุผลแต่ละครั้ง)',
@@ -1579,13 +1537,13 @@ class _LeaveScreenState extends State<LeaveScreen> {
             ),
             FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: primaryColor,
+                backgroundColor: const Color(0xFF047857),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('ขอลา / ขอเข้าสาย (แตะวันในตาราง)'),
-              onPressed: () => setState(() => _currentView = 0),
+              icon: const Icon(Icons.description_rounded, size: 18),
+              label: const Text('เขียนใบลาใหม่'),
+              onPressed: () => setState(() => _currentView = 3),
             ),
           ],
         ),
@@ -1797,17 +1755,48 @@ class _LeaveScreenState extends State<LeaveScreen> {
             ),
 
           const Divider(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               Text(
                 'บันทึกคำขอเมื่อ: ${_formatThaiDate(createdAt.split(' ').first)} ${createdAt.split(' ').length > 1 ? createdAt.split(' ')[1].substring(0, 5) : ''}',
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
               ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Color(0xFFB91C1C)),
-                tooltip: 'ยกเลิกคำขอ',
-                onPressed: () => _deleteLeave(id, type),
+              Wrap(
+                spacing: 6,
+                children: [
+                  if (type != 'ขอเข้าสาย')
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF0F172A),
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      icon: const Icon(Icons.print_outlined, size: 16),
+                      label: const Text('พิมพ์ใบลา'),
+                      onPressed: () => _printSingleLeaveForm(id),
+                    ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFD97706),
+                      side: const BorderSide(color: Color(0xFFF59E0B)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    icon: const Icon(Icons.edit_note_rounded, size: 16),
+                    label: const Text('แก้ไข'),
+                    onPressed: () => _showLeaveFormDialog(item),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Color(0xFFB91C1C)),
+                    tooltip: 'ยกเลิกคำขอ',
+                    onPressed: () => _deleteLeave(id, type),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1822,22 +1811,118 @@ class _LeaveScreenState extends State<LeaveScreen> {
   }
 
   // -------------------------------------------------------------
-  // VIEW 3: จัดการรายการลาครูทุกคน & พิมพ์รายงาน (สำหรับหัวหน้าบุคคล)
+  // VIEW 2: สรุปสถิติรายบุคคล (รายเดือน / รายภาคเรียน) & พิมพ์รายงาน
   // -------------------------------------------------------------
+  void _showTeacherPeriodLeavesDialog(Map<String, dynamic> teacherRow, String periodTitle) {
+    final tName = teacherRow['teacher_name']?.toString() ?? '';
+    final tCode = teacherRow['teacher_code']?.toString() ?? '';
+    final leaves = ((teacherRow['leaves'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: const Color(0xFFF8FAFC),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820, maxHeight: 720),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+                  border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_search_rounded, color: Color(0xFF15803D), size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'รายละเอียดการลา / ขอเข้าสาย: $tName (รหัส $tCode)',
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                          ),
+                          Text(
+                            periodTitle,
+                            style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: leaves.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: _buildEmptyCard('ไม่มีรายการลาหรือขอเข้าสายในช่วงเวลานี้'),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(18),
+                        shrinkWrap: true,
+                        itemCount: leaves.length,
+                        itemBuilder: (_, i) => _buildPersonnelHeadLeaveItemCard(leaves[i]),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPersonnelHeadManagementView(Color primaryColor) {
-    final filtered = _allLeaves.where((l) {
-      if (_selectedFilterTeacherCode != 'all') {
-        if (l['teacher_code'] != _selectedFilterTeacherCode) return false;
-      }
-      if (_allLeavesSearchQuery.isNotEmpty) {
-        final q = _allLeavesSearchQuery.toLowerCase();
-        final name = (l['teacher_name'] ?? '').toString().toLowerCase();
-        final code = (l['teacher_code'] ?? '').toString().toLowerCase();
-        final reason = (l['reason'] ?? '').toString().toLowerCase();
-        return name.contains(q) || code.contains(q) || reason.contains(q);
-      }
-      return true;
+    final ps = _periodSummary;
+    final semesters = ((ps?['semesters'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final months = ((ps?['months'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final roster = ((ps?['roster'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final allRows = ((ps?['teachers'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final monthlyBreakdown = ((ps?['monthly_breakdown'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final totals = Map<String, dynamic>.from((ps?['totals'] as Map?) ?? const {});
+    final periodTitle = ps?['period_title']?.toString() ?? '';
+
+    final filteredRows = allRows.where((r) {
+      if (_allLeavesSearchQuery.trim().isEmpty) return true;
+      final q = _allLeavesSearchQuery.trim().toLowerCase();
+      final name = (r['teacher_name'] ?? '').toString().toLowerCase();
+      final code = (r['teacher_code'] ?? '').toString().toLowerCase();
+      final notes = (r['date_notes'] ?? '').toString().toLowerCase();
+      return name.contains(q) || code.contains(q) || notes.contains(q);
     }).toList();
+
+    final isSingleTermBreakdown =
+        _selectedFilterTeacherCode != 'all' && _reportMode == 'term' && monthlyBreakdown.isNotEmpty;
+
+    int tot(String k) => (totals[k] as num?)?.toInt() ?? 0;
+
+    String fmtCell(int times, int days) => times == 0 ? '–' : '$times ครั้ง ($days วัน)';
+    String fmtTimes(int times) => times == 0 ? '–' : '$times ครั้ง';
+
+    final curSemVal = (_reportTerm != null && _reportYear != null) ? '$_reportTerm|$_reportYear' : null;
+    final teacherChoices = roster.isNotEmpty ? roster : _allTeachers;
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -1872,28 +1957,27 @@ class _LeaveScreenState extends State<LeaveScreen> {
                       color: const Color(0xFFDCFCE7),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.manage_accounts_rounded, color: Color(0xFF15803D), size: 24),
+                    child: const Icon(Icons.assessment_rounded, color: Color(0xFF15803D), size: 24),
                   ),
                   const SizedBox(width: 12),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _canEditOthers ? 'ระบบจัดการรายการลา & พิมพ์รายงาน (สิทธิ์หัวหน้าบุคคล)' : 'รายการลาของครูทุกคน & พิมพ์รายงาน',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                        _canEditOthers
+                            ? 'สรุปสถิติการลารายบุคคล & พิมพ์รายงาน (สิทธิ์หัวหน้าบุคคล)'
+                            : 'สรุปสถิติการลาของครูรายบุคคล & พิมพ์รายงาน',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                       ),
                       Text(
-                        _canEditOthers
-                            ? 'สามารถแก้ไข/ยกเลิกคำขอลาแทนคุณครู และสั่งพิมพ์รายงานสรุปอย่างเป็นทางการ'
-                            : 'ผู้อำนวยการดูและพิมพ์รายงานได้ แก้ไขไม่ได้',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                        'แบ่งเป็นสรุปรายเดือน และสรุปรายภาคเรียน (ข้อมูลรายบุคคล ครู 1 ท่านต่อ 1 แถว)',
+                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
                       ),
                     ],
                   ),
                 ],
               ),
 
-              // Action Buttons: Print Report + Refresh
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1906,7 +1990,10 @@ class _LeaveScreenState extends State<LeaveScreen> {
                       elevation: 2,
                     ),
                     icon: const Icon(Icons.print_rounded, size: 18),
-                    label: const Text('พิมพ์รายงานการลา', style: TextStyle(fontWeight: FontWeight.bold)),
+                    label: Text(
+                      _reportMode == 'month' ? 'พิมพ์สรุปรายเดือน (A4)' : 'พิมพ์สรุปรายภาคเรียน (A4)',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     onPressed: _printLeaveReport,
                   ),
                   const SizedBox(width: 8),
@@ -1915,99 +2002,467 @@ class _LeaveScreenState extends State<LeaveScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
-                    icon: _isLoadingAllLeaves
+                    icon: (_loadingPeriodSummary || _isLoadingAllLeaves)
                         ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.refresh_rounded, size: 18),
                     label: const Text('รีเฟรช'),
-                    onPressed: _isLoadingAllLeaves ? null : _loadAllLeaves,
+                    onPressed: _loadingPeriodSummary
+                        ? null
+                        : () {
+                            _loadPeriodSummary();
+                            _loadAllLeaves();
+                          },
                   ),
                 ],
               ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
 
-        // 2. Filters & Search Bar
+        // 2. Mode Switch (สรุปรายเดือน | สรุปรายภาคเรียน) + Semester + Teacher Filter + Month Pills
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.grey.shade300),
+            border: Border.all(color: const Color(0xFFCBD5E1)),
           ),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Teacher filter dropdown
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text('กรองตามครู:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.grey.shade300),
-                    ),
-                    child: DropdownButton<String>(
-                      value: _selectedFilterTeacherCode,
-                      underline: const SizedBox.shrink(),
-                      isDense: true,
-                      items: [
-                        const DropdownMenuItem(value: 'all', child: Text('ทั้งหมด (ครูทุกคน)')),
-                        ..._allTeachers.map((t) {
-                          final c = t['teacher_code']?.toString() ?? '';
-                          final n = t['teacher_name']?.toString() ?? '';
-                          return DropdownMenuItem(value: c, child: Text('ครู$n (รหัส $c)'));
-                        }),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) setState(() => _selectedFilterTeacherCode = val);
-                      },
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 10,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                            value: 'month',
+                            icon: Icon(Icons.calendar_view_month_rounded, size: 18),
+                            label: Text('สรุปรายเดือน'),
+                          ),
+                          ButtonSegment(
+                            value: 'term',
+                            icon: Icon(Icons.date_range_rounded, size: 18),
+                            label: Text('สรุปรายภาคเรียน'),
+                          ),
+                        ],
+                        selected: {_reportMode},
+                        onSelectionChanged: (v) {
+                          setState(() => _reportMode = v.first);
+                          _loadPeriodSummary();
+                        },
+                      ),
+                      if (semesters.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFCBD5E1)),
+                          ),
+                          child: DropdownButton<String>(
+                            value: semesters.any((s) => '${s['term']}|${s['year']}' == curSemVal)
+                                ? curSemVal
+                                : '${semesters.last['term']}|${semesters.last['year']}',
+                            underline: const SizedBox.shrink(),
+                            isDense: true,
+                            items: semesters.map((s) {
+                              final v = '${s['term']}|${s['year']}';
+                              return DropdownMenuItem(
+                                value: v,
+                                child: Text('ภาคเรียนที่ ${s['term']}/${s['year']}', style: const TextStyle(fontSize: 13.5)),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              if (val == null) return;
+                              final parts = val.split('|');
+                              setState(() {
+                                _reportTerm = parts[0];
+                                _reportYear = parts[1];
+                                _reportMonth = null;
+                              });
+                              _loadPeriodSummary();
+                            },
+                          ),
+                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('เป้าหมาย:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFCBD5E1)),
+                            ),
+                            child: DropdownButton<String>(
+                              value: _selectedFilterTeacherCode == 'all' ||
+                                      teacherChoices.any((t) => t['teacher_code']?.toString() == _selectedFilterTeacherCode)
+                                  ? _selectedFilterTeacherCode
+                                  : 'all',
+                              underline: const SizedBox.shrink(),
+                              isDense: true,
+                              items: [
+                                const DropdownMenuItem(value: 'all', child: Text('ครูทุกคน (สรุปรายบุคคล)')),
+                                ...teacherChoices.map((t) {
+                                  final c = t['teacher_code']?.toString() ?? '';
+                                  final n = t['teacher_name']?.toString() ?? '';
+                                  return DropdownMenuItem(value: c, child: Text('$n (รหัส $c)'));
+                                }),
+                              ],
+                              onChanged: (val) {
+                                if (val == null) return;
+                                setState(() => _selectedFilterTeacherCode = val);
+                                _loadPeriodSummary();
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+
+                  SizedBox(
+                    width: 240,
+                    child: TextField(
+                      decoration: InputDecoration(
+                        isDense: true,
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        hintText: 'ค้นหาชื่อครู หรือวันที่ลา...',
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onChanged: (val) => setState(() => _allLeavesSearchQuery = val),
                     ),
                   ),
                 ],
               ),
 
-              // Search box
-              SizedBox(
-                width: 280,
-                child: TextField(
-                  decoration: InputDecoration(
-                    isDense: true,
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    hintText: 'ค้นหาชื่อครู, รหัส หรือเหตุผล...',
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  onChanged: (val) => setState(() => _allLeavesSearchQuery = val),
+              // Month selector pills when in monthly summary mode
+              if (_reportMode == 'month' && months.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('เลือกเดือน:', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF334155))),
+                    ...months.map((m) {
+                      final key = m['key']?.toString() ?? '';
+                      final label = m['label']?.toString() ?? key;
+                      final cnt = (m['record_count'] as num?)?.toInt() ?? 0;
+                      final selected = key == _reportMonth;
+                      return ChoiceChip(
+                        label: Text(
+                          cnt > 0 ? '$label ($cnt)' : label,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                            color: selected ? Colors.white : const Color(0xFF1E293B),
+                          ),
+                        ),
+                        selected: selected,
+                        selectedColor: const Color(0xFF047857),
+                        backgroundColor: const Color(0xFFF8FAFC),
+                        onSelected: (v) {
+                          if (!v || key == _reportMonth) return;
+                          setState(() => _reportMonth = key);
+                          _loadPeriodSummary();
+                        },
+                      );
+                    }),
+                  ],
                 ),
-              ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 16),
 
-        // 3. Results count
-        Text(
-          'พบข้อมูลทั้งหมด ${filtered.length} รายการ',
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF475569)),
-        ),
-        const SizedBox(height: 10),
+        if (_periodSummaryError != null)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Text('โหลดข้อมูลสรุปไม่สำเร็จ: $_periodSummaryError', style: const TextStyle(color: Color(0xFF991B1B))),
+          )
+        else if (_loadingPeriodSummary && ps == null)
+          const Center(child: Padding(padding: EdgeInsets.all(48), child: CircularProgressIndicator()))
+        else ...[
+          // 3. Period Banner & Summary Strip
+          if (periodTitle.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.event_note_rounded, size: 18, color: Color(0xFF047857)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      periodTitle,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                    ),
+                  ),
+                  if (_canEditOthers)
+                    const Text(
+                      'คลิกปุ่ม "ดู/แก้ไข" ท้ายแถวเพื่อจัดการใบลารายฉบับของครูท่านนั้น',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                    ),
+                ],
+              ),
+            ),
 
-        // 4. List of leave records
-        if (_isLoadingAllLeaves && _allLeaves.isEmpty)
-          const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
-        else if (filtered.isEmpty)
-          _buildEmptyCard('ไม่พบรายการลาตามเงื่อนไขที่เลือก')
-        else
-          ...filtered.map((item) => _buildPersonnelHeadLeaveItemCard(item)),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              _buildCompactMetric('ลาป่วยรวม', fmtCell(tot('puay_times'), tot('puay_days')), const Color(0xFFDC2626)),
+              _buildCompactMetric('ลากิจส่วนตัวรวม', fmtCell(tot('kij_times'), tot('kij_days')), const Color(0xFFD97706)),
+              _buildCompactMetric(
+                'ลาคลอด / อุปสมบท',
+                fmtCell(tot('mat_times') + tot('ord_times'), tot('mat_days') + tot('ord_days')),
+                const Color(0xFFDB2777),
+              ),
+              _buildCompactMetric('รวมวันลาทั้งหมด', fmtCell(tot('total_leave_times'), tot('total_leave_days')), const Color(0xFF059669)),
+              _buildCompactMetric('ขอเข้าสายรวม', fmtTimes(tot('late_times')), const Color(0xFF4F46E5)),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // 4. Per-Teacher Summary Table (1 row per teacher — NOT scattered!)
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: MediaQuery.of(context).size.width - 72),
+                child: DataTable(
+                  headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+                  headingTextStyle: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                    color: Color(0xFF0F172A),
+                  ),
+                  dataRowMinHeight: 46,
+                  dataRowMaxHeight: 62,
+                  columnSpacing: 18,
+                  horizontalMargin: 16,
+                  columns: [
+                    const DataColumn(label: Text('ที่')),
+                    DataColumn(label: Text(isSingleTermBreakdown ? 'เดือน' : 'ชื่อ - สกุลครู')),
+                    const DataColumn(label: Text('ลาป่วย\n(ครั้ง / วัน)')),
+                    const DataColumn(label: Text('ลากิจส่วนตัว\n(ครั้ง / วัน)')),
+                    const DataColumn(label: Text('ลาคลอด/อุปสมบท\n(ครั้ง / วัน)')),
+                    const DataColumn(label: Text('รวมวันลา\n(ครั้ง / วัน)')),
+                    const DataColumn(label: Text('ขอเข้าสาย\n(ครั้ง)')),
+                    const DataColumn(label: Text('สรุปวันที่ลา / เข้าสาย')),
+                    const DataColumn(label: Text('รายละเอียด')),
+                  ],
+                  rows: [
+                    if (isSingleTermBreakdown)
+                      for (var i = 0; i < monthlyBreakdown.length; i++)
+                        _buildSummaryDataRow(
+                          index: i + 1,
+                          title: monthlyBreakdown[i]['month_label']?.toString() ?? '',
+                          subtitle: allRows.isNotEmpty ? (allRows.first['teacher_name']?.toString() ?? '') : '',
+                          row: monthlyBreakdown[i],
+                          onInspect: () => _showTeacherPeriodLeavesDialog(
+                            {
+                              'teacher_name': allRows.isNotEmpty ? allRows.first['teacher_name'] : '',
+                              'teacher_code': _selectedFilterTeacherCode,
+                              'leaves': monthlyBreakdown[i]['leaves'] ?? const [],
+                            },
+                            'ประจำเดือน${monthlyBreakdown[i]['month_label'] ?? ''}',
+                          ),
+                        )
+                    else
+                      for (var i = 0; i < filteredRows.length; i++)
+                        _buildSummaryDataRow(
+                          index: i + 1,
+                          title: filteredRows[i]['teacher_name']?.toString() ?? '',
+                          subtitle: 'รหัส ${filteredRows[i]['teacher_code'] ?? ''} • ${filteredRows[i]['position'] ?? 'ครู'}',
+                          row: filteredRows[i],
+                          onInspect: () => _showTeacherPeriodLeavesDialog(filteredRows[i], periodTitle),
+                        ),
+
+                    // Grand total row
+                    DataRow(
+                      color: WidgetStateProperty.all(const Color(0xFFF8FAFC)),
+                      cells: [
+                        const DataCell(Text('')),
+                        const DataCell(
+                          Text('รวมทั้งสิ้น', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: Color(0xFF0F172A))),
+                        ),
+                        DataCell(Text(fmtCell(tot('puay_times'), tot('puay_days')), style: const TextStyle(fontWeight: FontWeight.w800))),
+                        DataCell(Text(fmtCell(tot('kij_times'), tot('kij_days')), style: const TextStyle(fontWeight: FontWeight.w800))),
+                        DataCell(Text(
+                          fmtCell(tot('mat_times') + tot('ord_times'), tot('mat_days') + tot('ord_days')),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        )),
+                        DataCell(Text(
+                          fmtCell(tot('total_leave_times'), tot('total_leave_days')),
+                          style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF047857)),
+                        )),
+                        DataCell(Text(fmtTimes(tot('late_times')), style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF4338CA)))),
+                        DataCell(Text(
+                          'ผู้ลา ${tot('teachers_with_leave')} คน • เข้าสาย ${tot('teachers_with_late')} คน',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                        )),
+                        const DataCell(SizedBox.shrink()),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCompactMetric(String label, String value, Color color) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 165),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: BorderSide(color: color, width: 4),
+          top: const BorderSide(color: Color(0xFFE2E8F0)),
+          right: const BorderSide(color: Color(0xFFE2E8F0)),
+          bottom: const BorderSide(color: Color(0xFFE2E8F0)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569))),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+              color: value == '–' ? const Color(0xFF94A3B8) : color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  DataRow _buildSummaryDataRow({
+    required int index,
+    required String title,
+    required String subtitle,
+    required Map<String, dynamic> row,
+    required VoidCallback onInspect,
+  }) {
+    int v(String k) => (row[k] as num?)?.toInt() ?? 0;
+    final puayT = v('puay_times'), puayD = v('puay_days');
+    final kijT = v('kij_times'), kijD = v('kij_days');
+    final otherT = v('mat_times') + v('ord_times');
+    final otherD = v('mat_days') + v('ord_days');
+    final totT = v('total_leave_times'), totD = v('total_leave_days');
+    final lateT = v('late_times');
+    final recCnt = v('total_records');
+    final notes = row['date_notes']?.toString() ?? '-';
+
+    Widget cellVal(int t, int d, {Color activeColor = const Color(0xFF0F172A), bool bold = false}) {
+      if (t == 0) return const Text('–', style: TextStyle(color: Color(0xFF94A3B8)));
+      return Text(
+        '$t ครั้ง ($d วัน)',
+        style: TextStyle(
+          fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+          color: activeColor,
+          fontSize: 13,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      );
+    }
+
+    return DataRow(
+      cells: [
+        DataCell(Text('$index', style: const TextStyle(color: Color(0xFF64748B), fontSize: 13))),
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF0F172A))),
+              if (subtitle.isNotEmpty)
+                Text(subtitle, style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+            ],
+          ),
+        ),
+        DataCell(cellVal(puayT, puayD, activeColor: const Color(0xFFB91C1C))),
+        DataCell(cellVal(kijT, kijD, activeColor: const Color(0xFFB45309))),
+        DataCell(cellVal(otherT, otherD, activeColor: const Color(0xFF9D174D))),
+        DataCell(cellVal(totT, totD, activeColor: const Color(0xFF047857), bold: true)),
+        DataCell(
+          lateT == 0
+              ? const Text('–', style: TextStyle(color: Color(0xFF94A3B8)))
+              : Text(
+                  '$lateT ครั้ง',
+                  style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF4338CA), fontSize: 13),
+                ),
+        ),
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: Text(
+              notes,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: notes == '-' ? const Color(0xFF94A3B8) : const Color(0xFF334155),
+              ),
+            ),
+          ),
+        ),
+        DataCell(
+          recCnt > 0
+              ? OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: const Size(0, 34),
+                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                  ),
+                  onPressed: onInspect,
+                  icon: Icon(_canEditOthers ? Icons.edit_note_rounded : Icons.visibility_outlined, size: 16),
+                  label: Text(
+                    _canEditOthers ? 'ดู/แก้ไข ($recCnt)' : 'ดู ($recCnt)',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                )
+              : const Text('–', style: TextStyle(color: Color(0xFFCBD5E1))),
+        ),
       ],
     );
   }
@@ -2161,39 +2616,57 @@ class _LeaveScreenState extends State<LeaveScreen> {
 
           const Divider(height: 16),
 
-          // Footer: Timestamp + Action Buttons for the personnel head (Edit / Delete)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Footer: Timestamp + Action Buttons (Print single form / Edit / Delete)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               Text(
                 'ยื่นเมื่อ: ${_formatThaiDate(createdAt.split(' ').first)}',
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
               ),
-              if (_canEditOthers) Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFD97706),
-                      side: const BorderSide(color: Color(0xFFF59E0B)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  if (type != 'ขอเข้าสาย')
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF0F172A),
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                      icon: const Icon(Icons.print_outlined, size: 16),
+                      label: const Text('พิมพ์ใบลา'),
+                      onPressed: () => _printSingleLeaveForm(id),
                     ),
-                    icon: const Icon(Icons.edit_note_rounded, size: 16),
-                    label: const Text('แก้ไขข้อมูล'),
-                    onPressed: () => _showLeaveFormDialog(item),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFB91C1C),
-                      side: BorderSide(color: Colors.red.shade300),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  if (_canEditOthers) ...[
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFD97706),
+                        side: const BorderSide(color: Color(0xFFF59E0B)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                      icon: const Icon(Icons.edit_note_rounded, size: 16),
+                      label: const Text('แก้ไขข้อมูล'),
+                      onPressed: () => _showLeaveFormDialog(item),
                     ),
-                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                    label: const Text('ยกเลิกคำขอ'),
-                    onPressed: () => _deleteLeave(id, type),
-                  ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFB91C1C),
+                        side: BorderSide(color: Colors.red.shade300),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                      label: const Text('ยกเลิกคำขอ'),
+                      onPressed: () => _deleteLeave(id, type),
+                    ),
+                  ],
                 ],
               ),
             ],

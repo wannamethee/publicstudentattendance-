@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/api_service.dart';
 import 'student_photo_capture.dart';
+import 'package:frontend/services/backend.dart';
 
 /// อัปโหลดรูปนักเรียนทีละหลายรูป / ZIP: ตั้งชื่อไฟล์ตามรหัสนักเรียน (01234.jpg)
 /// ขั้นที่ 1 ส่งรูปเป็นชุด ๆ ให้เซิร์ฟเวอร์ย่อ + จับคู่ (ยังไม่บันทึก) -> ตรวจรูปย่อ -> ขั้นที่ 2 บันทึก
@@ -563,7 +564,7 @@ class _StudentPhotoUploadDialogState extends State<StudentPhotoUploadDialog> {
                     children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
-                        child: Image.network(
+                        child: Image.network(headers: Backend.imageHeaders, 
                           // the file name keeps a re-sent photo of the same student from showing the old picture
                           '${widget.apiService.stagedStudentPhotoUrl(token, sid)}?f=${Uri.encodeComponent(m['file'].toString())}',
                           fit: BoxFit.cover,

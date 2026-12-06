@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import '../services/api_service.dart';
 import 'student_photo_cropper.dart';
 import 'webcam/webcam.dart';
+import 'package:frontend/services/backend.dart';
 
 enum PhotoResult { saved, skipped, cancelled }
 
@@ -124,7 +125,7 @@ Future<bool> editStudentPhoto(
       title: Row(children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(6),
-          child: Image.network(url, width: 42, height: 56, fit: BoxFit.cover,
+          child: Image.network(headers: Backend.imageHeaders, url, width: 42, height: 56, fit: BoxFit.cover,
               errorBuilder: (_, _, _) => const SizedBox(width: 42, height: 56)),
         ),
         const SizedBox(width: 12),

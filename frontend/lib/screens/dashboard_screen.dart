@@ -2411,8 +2411,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 final puayDays = t['total_puay_days'] as int? ?? puayLeaves.fold<int>(0, (sum, l) => sum + (l['days_count'] as int? ?? 1));
 
                 final lateTimes = t['total_late_count'] as int? ?? (t['total_late_times'] as int? ?? lateLeaves.length);
-                final totalLeaveTimes = kijTimes + puayTimes;
-                final totalLeaveDays = kijDays + puayDays;
+                final totalLeaveTimes = t['total_leave_times'] as int? ?? (kijTimes + puayTimes);
+                final totalLeaveDays = t['total_leave_days'] as int? ?? (kijDays + puayDays);
 
                 return DataRow(
                   color: WidgetStateProperty.resolveWith<Color?>((states) {
@@ -2572,8 +2572,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final puayDays = teacher['total_puay_days'] as int? ?? puayLeaves.fold<int>(0, (s, l) => s + (l['days_count'] as int? ?? 1));
 
     final lateTimes = teacher['total_late_count'] as int? ?? (teacher['total_late_times'] as int? ?? lateLeaves.length);
-    final totalLeaveTimes = kijTimes + puayTimes;
-    final totalLeaveDays = kijDays + puayDays;
+    final totalLeaveTimes = teacher['total_leave_times'] as int? ?? (kijTimes + puayTimes);
+    final totalLeaveDays = teacher['total_leave_days'] as int? ?? (kijDays + puayDays);
 
     showDialog(
       context: context,
@@ -2707,7 +2707,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               Color badgeColor;
                               Color badgeBg;
                               IconData badgeIcon;
-                              if (type == 'ลากิจ') {
+                              if (type == 'ลากิจ' || type == 'ลากิจส่วนตัว') {
                                 badgeColor = const Color(0xFFD97706);
                                 badgeBg = const Color(0xFFFEF3C7);
                                 badgeIcon = Icons.business_center_rounded;
@@ -2715,6 +2715,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 badgeColor = const Color(0xFFDC2626);
                                 badgeBg = const Color(0xFFFEE2E2);
                                 badgeIcon = Icons.local_hospital_rounded;
+                              } else if (type == 'ลาคลอด') {
+                                badgeColor = const Color(0xFFDB2777);
+                                badgeBg = const Color(0xFFFCE7F3);
+                                badgeIcon = Icons.child_friendly_rounded;
+                              } else if (type == 'ลาอุปสมบท') {
+                                badgeColor = const Color(0xFFB45309);
+                                badgeBg = const Color(0xFFFEF3C7);
+                                badgeIcon = Icons.temple_buddhist_rounded;
                               } else {
                                 badgeColor = const Color(0xFF4F46E5);
                                 badgeBg = const Color(0xFFEEF2FF);

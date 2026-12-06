@@ -6,7 +6,7 @@ and restoration across multi-year school operations.
 """
 
 import os
-import sqlite3
+import pgcompat as sqlite3
 import json
 import shutil
 from datetime import datetime
@@ -149,7 +149,7 @@ def create_backup(
     src_conn = sqlite3.connect(db_path)
     dst_conn = sqlite3.connect(str(dest_path))
     with dst_conn:
-        src_conn.backup(dst_conn)
+        sqlite3.backup_into(src_conn, dst_conn)
     dst_conn.close()
     src_conn.close()
 
@@ -214,7 +214,7 @@ def restore_backup(
         src_conn = sqlite3.connect(str(backup_file))
         dst_conn = sqlite3.connect(db_path)
         with dst_conn:
-            src_conn.backup(dst_conn)
+            sqlite3.backup_into(src_conn, dst_conn)
         dst_conn.close()
         src_conn.close()
 

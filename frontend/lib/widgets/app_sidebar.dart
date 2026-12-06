@@ -7,6 +7,7 @@ import '../utils/app_theme.dart';
 import 'app_3d_button.dart';
 import 'house_icon.dart';
 import '../app_credits.dart';
+import 'package:frontend/services/backend.dart';
 
 /// Interactive navigation item metadata
 class SidebarDestination {
@@ -335,7 +336,7 @@ class AppSidebar extends StatelessWidget {
                             ],
                           ),
                           clipBehavior: Clip.antiAlias,
-                          child: Image.network(
+                          child: Image.network(headers: Backend.imageHeaders, 
                             apiService.getSchoolLogoUrl(),
                             fit: BoxFit.contain,
                             errorBuilder: (ctx, err, stack) => Icon(

@@ -13,7 +13,7 @@ workbook is generated (excel_mapper.map_sgs_to_excel) or the labels are edited (
 from __future__ import annotations
 
 import json
-import sqlite3
+import pgcompat as sqlite3
 import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional

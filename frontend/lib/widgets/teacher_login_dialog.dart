@@ -4,6 +4,7 @@ import './app_3d_button.dart';
 import '../services/api_service.dart';
 import '../models/logged_in_teacher.dart';
 import '../app_credits.dart';
+import 'package:frontend/services/backend.dart';
 
 class TeacherLoginDialog extends StatefulWidget {
   final ApiService apiService;
@@ -163,7 +164,7 @@ class _TeacherLoginDialogState extends State<TeacherLoginDialog> {
                       ],
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: Image.network(
+                    child: Image.network(headers: Backend.imageHeaders, 
                       widget.apiService.getSchoolLogoUrl(),
                       fit: BoxFit.contain,
                       errorBuilder: (ctx, err, stack) => Icon(

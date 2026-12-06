@@ -1,0 +1,24 @@
+# Render Blueprint for the ปพ.5 system (Dashboard -> New -> Blueprint, pick this repo and branch).
+# Secrets are NOT here: Render asks for every `sync: false` value when the Blueprint is created.
+services:
+  - type: web
+    name: porpor5
+    runtime: docker
+    plan: starter           # $7/month, 0.5 CPU / 512 MB, never sleeps (owner's choice 5 Dec 2026; "free" = 0.1 CPU, sleeps)
+    region: singapore       # same region as the Supabase project (ap-southeast-1); cannot be changed later
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: false       # deploy by hand after the school has checked a change
+    envVars:
+      - key: SGS_DATABASE_URL       # Supabase Session pooler URI, port 5432
+        sync: false
+      - key: SCHOOL_AUTH_SECRET     # the value of auth_secret.txt on the school PC (teachers stay logged in)
+        sync: false
+      - key: GEMINI_API_KEY         # optional: ตัวช่วย AI
+        sync: false
+      - key: SGS_TRUST_PROXY_HOPS
+        value: "1"
+      - key: SGS_ROLE               # failover.py: this is the cloud server; the school PC runs with SGS_ROLE=school
+        value: cloud
+      - key: SGS_SELF_URL           # this service's own address, e.g. https://porpor5.onrender.com
+        sync: false

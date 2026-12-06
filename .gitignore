@@ -98,5 +98,9 @@ tools/tessdata/
 frontend/build/web/**/*.gz
 frontend/build/web/**/*.gz.tmp
 
+# Supabase backup (contains DB password and student data)
+supabase_backup.env
+backups/supabase/
+
 # blank edition: the empty course import forms ship with the program
 !courses_2569_term2.xlsx

@@ -1061,7 +1061,7 @@ def analyse(content: bytes, term: str, year: str, conn) -> Plan:
     S = SHEET_BY_KEY["timetable"].title
     p.timetable: Dict[str, Dict[str, Any]] = {}   # teacher base name -> {"name": stored teacher_name, "official", "rows"}
     stored_names = {}
-    for r in conn.execute("SELECT DISTINCT teacher_name FROM teacher_timetables ORDER BY year DESC, term DESC"):
+    for r in conn.execute("SELECT teacher_name FROM teacher_timetables GROUP BY teacher_name ORDER BY MAX(year) DESC, MAX(term) DESC"):
         stored_names.setdefault(normalize_teacher_base_name(r[0]), r[0])
     occ_teacher: Dict[Tuple[str, int, int], Tuple[int, Dict[str, Any]]] = {}
     for row, rec in sheets.get("timetable", []):

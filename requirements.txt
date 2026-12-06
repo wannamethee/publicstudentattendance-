@@ -12,3 +12,5 @@ python-docx>=1.1
 fonttools>=4.40
 numpy>=1.26
 pythainlp>=5.0
+# Postgres (Supabase) when SGS_DATABASE_URL is set; the school PC on SQLite does not use it
+psycopg[binary]>=3.2

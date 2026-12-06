@@ -153,8 +153,13 @@ def file_path_for(term: str, year: str, exam_type: str, db_path: str = exams.DB_
     with _conn(db_path) as conn:
         r = conn.execute("SELECT file_path FROM exam_timetables WHERE term = ? AND year = ? AND exam_type = ?;",
                          (str(term), str(year), exam_type)).fetchone()
-    p = Path(r["file_path"]) if r and r["file_path"] else None
-    return p if p and p.exists() else None
+    stored = r["file_path"] if r and r["file_path"] else None
+    if not stored:
+        return None
+    # The row may hold another machine's full path (C:\schooltranscription\data\... from the school PC): the file is
+    # always in FILES_DIR, so look it up by its name only (also keeps a crafted value from pointing elsewhere).
+    p = FILES_DIR / re.split(r"[\\/]", str(stored))[-1]
+    return p if p.is_file() else None
 
 
 def store_upload(term: str, year: str, exam_type: str, file_name: str, data: bytes, by: str,
@@ -177,7 +182,7 @@ def store_upload(term: str, year: str, exam_type: str, file_name: str, data: byt
             """INSERT INTO exam_timetables (term, year, exam_type, file_name, file_path, uploaded_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(term, year, exam_type) DO UPDATE SET file_name = excluded.file_name, file_path = excluded.file_path,
                  uploaded_at = excluded.uploaded_at;""",
-            (str(term), str(year), exam_type, file_name, str(path), exams._fmt(exams.now()), by))
+            (str(term), str(year), exam_type, file_name, path.name, exams._fmt(exams.now()), by))
     draft, note = [], ""
     if ext == ".pdf":
         try:

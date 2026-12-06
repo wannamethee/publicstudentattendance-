@@ -4,6 +4,7 @@ import '../utils/app_theme.dart';
 import 'student_exams.dart';
 import 'student_quizzes.dart';
 import 'student_timetable.dart';
+import 'package:frontend/services/backend.dart';
 
 /// Home screen for a logged-in นักเรียน: own attendance only. Opens the attendance popup on arrival.
 class StudentPortalScreen extends StatefulWidget {
@@ -164,7 +165,7 @@ class StudentAttendanceDialog extends StatelessWidget {
               if (st['photo_version'] != null) ...[
                 ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
+                  child: Image.network(headers: Backend.imageHeaders, 
                     apiService.studentPortalPhotoUrl(st['photo_version']),
                     width: 54,
                     height: 72,

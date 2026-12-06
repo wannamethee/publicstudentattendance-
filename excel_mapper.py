@@ -685,6 +685,11 @@ def get_approval_date_str(term: Any, year: Any = None) -> str:
     return f"{chosen_day}  /  {month}  /  {display_year}"
 
 
+MISSING_XLSX_BUILDER = None      # set by main.py when cloud_mode.is_cloud(): (course_code, term, year) -> Path | None
+MISSING_XLSX_DIR: Optional[Path] = None
+_lazy_build = threading.local()
+
+
 def find_course_matching_file(
     search_dir: Path,
     course_code: str,
@@ -748,6 +753,21 @@ def find_course_matching_file(
     if candidates:
         candidates.sort(key=lambda x: (x[0], x[1].stat().st_mtime), reverse=True)
         return candidates[0][1]
+
+    # Cloud host (cloud_mode.py): the disk starts empty after every restart, so a course's ปพ.5 Excel is built from
+    # the database the first time something looks for it. Only for the outputs folder, never re-entered.
+    if (MISSING_XLSX_BUILDER and ext.lower() == ".xlsx" and not getattr(_lazy_build, "active", False)
+            and MISSING_XLSX_DIR is not None and search_dir.resolve() == MISSING_XLSX_DIR.resolve()):
+        _lazy_build.active = True
+        try:
+            built = MISSING_XLSX_BUILDER(course_code, term, year)
+        except Exception as e:
+            print(f"[WARN] building missing ปพ.5 for {course_code} {term}/{year} failed: {e}")
+            built = None
+        finally:
+            _lazy_build.active = False
+        if built:
+            return find_course_matching_file(search_dir, course_code, term=term, year=year, ext=ext)
 
     # If no match and neither term nor year were requested, allow fallback
     if not term and not year:

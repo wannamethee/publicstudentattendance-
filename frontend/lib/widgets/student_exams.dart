@@ -9,6 +9,7 @@ import '../services/api_service.dart';
 import '../utils/app_theme.dart';
 import 'question_kinds.dart';
 import 'student_question_card.dart';
+import 'package:frontend/services/backend.dart';
 
 String _num(dynamic v) {
   if (v == null) return '-';
@@ -534,7 +535,7 @@ class _ExamTakePageState extends State<ExamTakePage> {
             Stack(children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: Image.network(widget.apiService.studentExamPhotoUrl(widget.examId, n), height: 120, fit: BoxFit.cover,
+                child: Image.network(headers: Backend.imageHeaders, widget.apiService.studentExamPhotoUrl(widget.examId, n), height: 120, fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => const SizedBox(width: 90, height: 120, child: Icon(Icons.image_outlined))),
               ),
               Positioned(

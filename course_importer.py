@@ -10,7 +10,7 @@ import sys
 import re
 import csv
 import json
-import sqlite3
+import pgcompat as sqlite3
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 

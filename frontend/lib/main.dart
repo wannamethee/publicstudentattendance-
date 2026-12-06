@@ -21,9 +21,17 @@ import 'screens/settings_screen.dart';
 import 'screens/exams_screen.dart';
 import 'screens/leave_screen.dart';
 import 'screens/ai_assistant_screen.dart';
+import 'package:http/http.dart' as http;
+import 'services/backend.dart';
 
 void main() {
-  runApp(const SGSApp());
+  // Every http call goes through FailoverClient (backend.dart): with two servers it follows the active one.
+  final raw = http.Client(); // made outside the zone: the plain client FailoverClient sends with
+  http.runWithClient(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    await Backend.init(rawClient: raw);
+    runApp(const SGSApp());
+  }, () => FailoverClient(raw));
 }
 
 class SGSApp extends StatefulWidget {
@@ -467,7 +475,7 @@ class _MainShellState extends State<MainShell> {
                       border: Border.all(color: secondaryColor, width: 1.2),
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: Image.network(
+                    child: Image.network(headers: Backend.imageHeaders, 
                       _apiService.getSchoolLogoUrl(),
                       fit: BoxFit.contain,
                       errorBuilder: (ctx, err, stack) => Icon(Icons.school, size: 20, color: primaryColor),

@@ -7,7 +7,7 @@ import os
 import io
 import re
 import json
-import sqlite3
+import pgcompat as sqlite3
 import shutil
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union

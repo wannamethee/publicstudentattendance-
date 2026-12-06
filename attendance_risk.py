@@ -102,7 +102,7 @@ def compute_attendance_risk(term: str, year: str, class_level: Optional[str] = N
     import database
 
     t, y = str(term), str(year)
-    today = today or date.today().isoformat()
+    today = today or R.today_iso()
     with database.get_connection(db_path) as conn:
         cur = conn.cursor()
         q = """

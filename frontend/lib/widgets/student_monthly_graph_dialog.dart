@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import 'student_photo_capture.dart';
+import 'package:frontend/services/backend.dart';
 
 class StudentMonthlyGraphDialog extends StatefulWidget {
   final ApiService apiService;
@@ -461,7 +462,7 @@ class _StudentMonthlyGraphDialogState extends State<StudentMonthlyGraphDialog> {
         onTap: () => _openPhoto(url, canEdit, photo['version']),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(10),
-          child: Image.network(url, width: w, height: h, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder),
+          child: Image.network(headers: Backend.imageHeaders, url, width: w, height: h, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder),
         ),
       ),
     );
@@ -505,7 +506,7 @@ class _StudentMonthlyGraphDialogState extends State<StudentMonthlyGraphDialog> {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(10),
-                child: Image.network(url, width: 330, height: 440, fit: BoxFit.cover),
+                child: Image.network(headers: Backend.imageHeaders, url, width: 330, height: 440, fit: BoxFit.cover),
               ),
               const SizedBox(height: 10),
               Text('$name • ${widget.studentId}', style: const TextStyle(fontWeight: FontWeight.bold)),

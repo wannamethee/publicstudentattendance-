@@ -8,7 +8,7 @@ import os
 import sys
 import re
 import json
-import sqlite3
+import pgcompat as sqlite3
 import io
 import csv
 from typing import Dict, Any, List, Optional, Tuple
@@ -3113,7 +3113,7 @@ def get_attendance_dashboard(
         {"key": v["key"], "name": v["name"], "short_name": v["short_name"], "days_count": len(v["dates"])}
         for v in month_slots_map.values()
     ]
-    now_ym = datetime.now().strftime("%Y-%m")
+    now_ym = attendance_rules.today_iso()[:7]
     default_month = now_ym if now_ym in month_slots_map else (available_months[0]["key"] if available_months else "all")
 
     is_filtering_month = bool(month and month != "all" and month in month_slots_map)
@@ -3149,7 +3149,7 @@ def get_attendance_dashboard(
                     if is_filtering_month and "status_list" in att:
                         s_list = att.get("status_list", [])
                         for idx in filter_indices:
-                            if idx < len(s_list):
+                            if idx < len(s_list) and dates_100[idx] <= today:   # counted up to today, as the daily mode
                                 st = s_list[idx]
                                 if st in ('ข', 'absent'):
                                     subject_att_map[sid]["absent"] += 1

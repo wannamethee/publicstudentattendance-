@@ -26,6 +26,7 @@ import '../models/school_theme_config.dart';
 
 import '../widgets/app_3d_button.dart';
 import '../utils/app_theme.dart';
+import 'package:frontend/services/backend.dart';
 
 
 
@@ -217,7 +218,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     }
 
-    _urlController = TextEditingController(text: widget.apiService.baseUrl);
+    _urlController = TextEditingController(text: widget.apiService.serverAddress);
 
     _checkConnection();
 
@@ -5526,7 +5527,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                             ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
 
-                            : Image.network(
+                            : Image.network(headers: Backend.imageHeaders, 
 
                                 widget.apiService.getSchoolLogoUrl(),
 
@@ -5679,7 +5680,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             clipBehavior: Clip.antiAlias,
                             child: _uploadingPp5Logo
                                 ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                                : Image.network(
+                                : Image.network(headers: Backend.imageHeaders, 
                                     widget.apiService.getPp5LogoUrl(),
                                     fit: BoxFit.contain,
                                     errorBuilder: (ctx, err, stack) {

@@ -72,6 +72,9 @@ def _conn(db_path: str):
 
 
 def _key() -> str:
+    env = os.environ.get("GEMINI_API_KEY", "").strip()   # cloud host: set in the host's settings (the disk is wiped)
+    if env:
+        return env
     try:
         return KEY_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -147,7 +150,7 @@ def _take_one(code: str, db_path: str) -> None:
         if used >= limit:
             raise PermissionError(f"วันนี้ใช้ตัวช่วย AI ครบ {limit} ครั้งแล้ว ใช้ได้อีกพรุ่งนี้ (ผู้ดูแลระบบปรับจำนวนได้ในหน้าตั้งค่า)")
         conn.execute("""INSERT INTO ai_usage (teacher_code, day, count) VALUES (?, ?, 1)
-                        ON CONFLICT(teacher_code, day) DO UPDATE SET count = count + 1;""", (code, day))
+                        ON CONFLICT(teacher_code, day) DO UPDATE SET count = ai_usage.count + 1;""", (code, day))
 
 
 def _give_back(code: str, db_path: str) -> None:

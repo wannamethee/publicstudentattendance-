@@ -11,7 +11,7 @@ Master Course Catalog Manager (คลังรายชื่อวิชาม�
 """
 
 import re
-import sqlite3
+import pgcompat as sqlite3
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import openpyxl
