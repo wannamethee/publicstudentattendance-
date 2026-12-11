@@ -46,4 +46,4 @@ USER app
 
 EXPOSE 8000
 # ONE worker: the ปพ.5 refresh queue, file locks and the filestore copy live in one process
-CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT} --workers 1 --timeout-keep-alive 30 --log-level warning"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT} --workers 1 --timeout-keep-alive 30 --log-level info --no-access-log"]

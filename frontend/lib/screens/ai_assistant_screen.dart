@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/sign_sheet_panel.dart';
 import '../widgets/slot_points.dart';
 import 'exams_screen.dart' show ExamEditorDialog;
 
@@ -25,6 +26,7 @@ class AiAssistantScreen extends StatefulWidget {
 class _AiAssistantScreenState extends State<AiAssistantScreen> {
   Map<String, dynamic>? _status;
   String? _loadError;
+  String _mode = 'exam'; // exam = ออกข้อสอบ, sheet = บัญชีลงเวลา
   String _target = 'quiz';
   List<Map<String, dynamic>> _courses = [];
   String _term = '';
@@ -328,6 +330,16 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
             constraints: const BoxConstraints(maxWidth: 1000),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               _header(),
+              _modePicker(),
+              if (_mode == 'sheet')
+                SignSheetPanel(
+                  apiService: _api,
+                  aiConfigured: configured,
+                  leftToday: (_status!['left_today'] as num?)?.toInt() ?? 0,
+                  dailyLimit: (_status!['daily_limit'] as num?)?.toInt() ?? 0,
+                  onAiUsed: (left) => setState(() => _status = {...?_status, 'left_today': left}),
+                )
+              else ...[
               if (!configured)
                 _banner(Icons.key_off_rounded, Colors.orange,
                     'ผู้ดูแลระบบยังไม่ได้ใส่กุญแจ AI (Gemini API key) — ตั้งได้ที่ หน้าตั้งค่า > ตัวช่วย AI'),
@@ -361,12 +373,31 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                   _step(7, _target == 'quiz' ? 'สร้างเป็นแบบทดสอบย่อย และเชื่อมกับหน้าบันทึกคะแนน' : 'เพิ่มเข้า${_targets[_target]}', _sendPanel()),
                 ],
               ],
+              ],
             ]),
           ),
         ),
       ),
     );
   }
+
+  Widget _modePicker() => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Wrap(spacing: 8, runSpacing: 8, children: [
+          ChoiceChip(
+            avatar: const Icon(Icons.quiz_rounded, size: 18),
+            label: const Text('ออกข้อสอบ'),
+            selected: _mode == 'exam',
+            onSelected: (_) => setState(() => _mode = 'exam'),
+          ),
+          ChoiceChip(
+            avatar: const Icon(Icons.how_to_reg_rounded, size: 18),
+            label: const Text('บัญชีลงเวลาการร่วมกิจกรรม'),
+            selected: _mode == 'sheet',
+            onSelected: (_) => setState(() => _mode = 'sheet'),
+          ),
+        ]),
+      );
 
   Widget _header() => Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -381,8 +412,8 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
           const SizedBox(width: 12),
           const Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('ตัวช่วย AI ออกข้อสอบ', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.purpleDark)),
-              Text('ร่างแบบทดสอบย่อย ข้อสอบกลางภาค ปลายภาค จากเรื่องและเนื้อหาที่เรียน พร้อมเฉลยและวิธีทำให้ครูตรวจ',
+              Text('ตัวช่วย AI', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.purpleDark)),
+              Text('ออกข้อสอบ: ร่างแบบทดสอบย่อย กลางภาค ปลายภาค พร้อมเฉลยและวิธีทำให้ครูตรวจ • บัญชีลงเวลา: ทำฟอร์มลงชื่อครูและนักเรียนสำหรับกิจกรรมต่างๆ',
                   style: TextStyle(fontSize: 13)),
             ]),
           ),

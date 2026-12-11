@@ -459,6 +459,8 @@ def main(argv) -> int:
     """python failover.py status | use cloud|school [--hold] | auto      (needs SGS_DATABASE_URL)"""
     import sys
     global ROLE_OVERRIDE
+    import cloud_config
+    cloud_config.load()
     ROLE_OVERRIDE = ROLE_OVERRIDE or "school"          # only to pass enabled(); this command never serves
     if not _url():
         print("set SGS_DATABASE_URL (or SGS_CLOUD_URL) first")

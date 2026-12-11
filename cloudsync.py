@@ -700,6 +700,8 @@ def status() -> Dict[str, Any]:
 
 
 def main(argv: List[str]) -> int:
+    import cloud_config
+    cloud_config.load()
     cmd = argv[0] if argv else "status"
     if cmd in ("push", "force-local", "plan", "force-cloud") and not (cloud_url() or os.environ.get("SGS_DATABASE_URL")):
         print("set SGS_CLOUD_URL first")

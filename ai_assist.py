@@ -10,6 +10,8 @@
     Students, guests and the director never reach it (auth.py: not in their lists; the director cannot write).
   * The AI only drafts: the teacher checks every question, its key and the worked solution (explain) before it goes
     into a quiz (saved as a draft, not shown to students) or is added after the questions of a midterm/final paper.
+  * 10 ธ.ค. 2569: the same page also words the title of a บัญชีลงเวลา (sign_sheet.py, suggest_sign_sheet_titles). Google gets
+    only the activity text, the year and the place the teacher typed: no names, no lists. It counts in the same daily limit.
 """
 import base64
 import os
@@ -438,6 +440,51 @@ def generate(spec: Dict[str, Any], files: List[Tuple[str, bytes]], user: Dict[st
     chosen = model(db_path)
     return {"questions": qs, "notes": notes, "files": names, "topics": [t["label"] for t in topics], "model": used,
             "model_note": "" if used == chosen else f"รุ่น {chosen} ใช้ไม่ได้ตอนนี้ จึงให้รุ่นสำรอง {used} ร่างแทน ตรวจเฉลยให้ละเอียด",
+            "left_today": max(0, daily_limit(db_path) - used_today(code, db_path))}
+
+
+def suggest_sign_sheet_titles(spec: Dict[str, Any], user: Dict[str, Any], db_path: str = DB_PATH) -> Dict[str, Any]:
+    """
+    Title wordings for a บัญชีลงเวลา (sign-in sheet, sign_sheet.py). spec: activity (the teacher's words), year, place.
+    Only these words go to Google, never a name or any student data. The date is not asked of the AI (the heading's
+    date line is worked out from the calendar), so the titles carry no date.
+    """
+    activity = " ".join(str(spec.get("activity") or "").split())[:300]
+    if not activity:
+        raise ValueError("พิมพ์ชื่อหรือรายละเอียดของกิจกรรมก่อน เช่น ประชุมผู้ปกครอง หรือ ทัศนศึกษา")
+    year = str(spec.get("year") or "").strip()[:4]
+    place = " ".join(str(spec.get("place") or "").split())[:120]
+    prompt = (
+        'ช่วยครูโรงเรียนไทยตั้งหัวเรื่องของเอกสาร "บัญชีลงเวลา" สำหรับกิจกรรมของโรงเรียน\n'
+        f"กิจกรรม: {activity}\n" + (f"ปีการศึกษา: {year}\n" if year else "") + (f"สถานที่: {place}\n" if place else "") +
+        "\nข้อกำหนด:\n"
+        '- ให้ 4 แบบที่ต่างกันเล็กน้อย แต่ละแบบเป็นหัวเรื่องบรรทัดเดียว กระชับ ภาษาราชการ ขึ้นต้นด้วย "บัญชีลงเวลา"\n'
+        "- ใส่ปีการศึกษาเป็นเลขไทย (เช่น ประจำปี ๒๕๖๙) ถ้ามีปีให้\n"
+        "- ห้ามใส่วันที่ สถานที่ ชื่อโรงเรียน หรือชื่อบุคคล (มีบรรทัดแยกสำหรับสิ่งเหล่านี้อยู่แล้ว)\n"
+        "- ห้ามเดาข้อมูลที่ครูไม่ได้บอก\n"
+        'ตอบเป็น JSON เท่านั้น: {"titles": ["...", "...", "...", "..."]}')
+    code = user.get("code") or ""
+    _take_one(code, db_path)
+    try:
+        reply, used = ask([{"text": prompt}], db_path, timeout=90)
+        try:
+            data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", reply.strip()))
+        except ValueError:
+            raise RuntimeError("AI ตอบในรูปแบบที่อ่านไม่ได้ กดใหม่อีกครั้ง") from None
+        raw = data.get("titles") if isinstance(data, dict) else data
+        titles: List[str] = []
+        for x in raw if isinstance(raw, list) else []:
+            x = " ".join(str(x or "").split())[:160].translate(str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙"))
+            if x and x not in titles:
+                titles.append(x)
+        if not titles:
+            raise RuntimeError("AI คิดหัวเรื่องที่ใช้ได้ไม่ได้ ลองบอกรายละเอียดกิจกรรมเพิ่มหรือกดใหม่")
+    except Exception:
+        _give_back(code, db_path)
+        raise
+    chosen = model(db_path)
+    return {"titles": titles[:5], "model": used,
+            "model_note": "" if used == chosen else f"รุ่น {chosen} ใช้ไม่ได้ตอนนี้ จึงให้รุ่นสำรอง {used} คิดแทน",
             "left_today": max(0, daily_limit(db_path) - used_today(code, db_path))}
 
 

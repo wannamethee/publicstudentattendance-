@@ -2197,6 +2197,56 @@ class ApiService {
     return Map<String, dynamic>.from(r['data']);
   }
 
+  /// บัญชีลงเวลา: the teachers / staff and the class levels (with student counts) of a semester
+  Future<Map<String, dynamic>> getSignSheetOptions(String term, String year) async {
+    final r = await _examRequest('GET', '/api/v1/sign-sheet/options', query: {'term': term, 'year': year});
+    return Map<String, dynamic>.from(r['data']);
+  }
+
+  /// บัญชีลงเวลา: the three heading lines worked out from the activity, place and date ([date] = yyyy-mm-dd or '')
+  Future<List<String>> getSignSheetHeading({required String year, String activity = '', String place = '', String date = ''}) async {
+    final r = await _examRequest('GET', '/api/v1/sign-sheet/heading',
+        query: {'year': year, 'activity': activity, 'place': place, 'date': date});
+    return (r['lines'] as List).map((e) => '$e').toList();
+  }
+
+  /// บัญชีลงเวลา: AI wordings for the title line (one use of ตัวช่วย AI today); only the activity words are sent to Google
+  Future<Map<String, dynamic>> suggestSignSheetTitles({required String activity, required String year, String place = ''}) async {
+    final r = await _examRequest('POST', '/api/v1/ai/sign-sheet/headings', body: {'activity': activity, 'year': year, 'place': place});
+    return Map<String, dynamic>.from(r['data']);
+  }
+
+  /// บัญชีลงเวลา: link that downloads the PDF / Word file ([staff] / [levels] = all, none, or a comma list)
+  String signSheetFileUrl({
+    required String term,
+    required String year,
+    required String fmt,
+    required List<String> lines,
+    String activity = '',
+    String staff = 'all',
+    String levels = 'all',
+    String cols = 'guardian',
+    int blank = 2,
+    bool landscape = false,
+    bool inline = false,
+  }) {
+    return Uri.parse('$baseUrl/api/v1/sign-sheet/file').replace(queryParameters: {
+      'term': term,
+      'year': year,
+      'fmt': fmt,
+      'line1': lines.isNotEmpty ? lines[0] : '',
+      'line2': lines.length > 1 ? lines[1] : '',
+      'line3': lines.length > 2 ? lines[2] : '',
+      'activity': activity,
+      'staff': staff,
+      'levels': levels,
+      'cols': cols,
+      'blank': '$blank',
+      'landscape': '$landscape',
+      'inline': '$inline',
+    }).toString();
+  }
+
   /// คลังเรื่อง: chapters of one subject and grade; with only the course, its subject and grade are guessed
   Future<Map<String, dynamic>> getAiTopics({required String courseCode, required String term, required String year, String? subject, String? grade}) async {
     final r = await _examRequest('GET', '/api/v1/ai/topics', query: {

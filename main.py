@@ -1,5 +1,8 @@
 # ระบบบันทึกเวลาเรียนและ ปพ.5 - พัฒนาและออกแบบโดย วรรณเมฑี นามบุดดี (ดู app_credits.py, LICENSE)
 import os
+import time as _boot_time
+_boot_t0 = _boot_time.time()
+print("[INFO] boot: python started", flush=True)     # first line a host's log shows: tells "never started" from "stuck later"
 import cloud_config
 cloud_config.load()      # cloud.env (git-ignored): SGS_ROLE / SGS_PRIMARY / SGS_CLOUD_URL ... for the cloud features
 # openpyxl imports numpy, and numpy's OpenBLAS then starts one idle thread per CPU core and reserves memory for each
@@ -23,6 +26,7 @@ import pp5_labels
 import school_profile
 import app_credits
 import ai_assist
+import sign_sheet
 import lesson_topics
 from urllib.parse import quote
 # CRITICAL WDAC WORKAROUND for pdfplumber parsing on Windows
@@ -369,6 +373,8 @@ UPLOAD_DIR = Path("uploads")
 OUTPUT_DIR = Path("outputs")
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+
+print(f"[INFO] boot: modules loaded in {_boot_time.time() - _boot_t0:.1f} s", flush=True)
 
 # Source files (photos, logo, exam pictures ...) have a durable copy in the database when the data is in Postgres:
 # the server's own disk may be wiped by a restart. No-op on the school PC (SQLite). See filestore.py.
@@ -5880,6 +5886,96 @@ def ai_append_exam_api(payload: AiAppendExamRequest, request: Request):
     except (ValueError, PermissionError) as e:
         _exam_error(e)
     return {"status": "success", "data": data, "added": len(data.get("questions") or []) - len(old)}
+
+
+# ================================================================ บัญชีลงเวลาการร่วมกิจกรรม (sign_sheet.py)
+
+def _sign_sheet_user(request: Request) -> Dict[str, Any]:
+    """Teachers, admins and the director (who may look but not download: auth.DIRECTOR_NO_DOWNLOAD). Students and
+    guests never get past auth.py."""
+    user = current_user(request)
+    if user.get("role") not in ("teacher", "admin", "director"):
+        raise HTTPException(status_code=403, detail="บัญชีลงเวลาสำหรับครูและบุคลากร")
+    return user
+
+
+@app.get("/api/v1/sign-sheet/options")
+def sign_sheet_options_api(request: Request, term: str = Query(...), year: str = Query(...)):
+    """What a sign-in sheet can list for this semester: the teachers / staff and the class levels with their student counts."""
+    _sign_sheet_user(request)
+    return {"status": "success", "data": sign_sheet.options(term.strip(), year.strip())}
+
+
+@app.get("/api/v1/sign-sheet/heading")
+def sign_sheet_heading_api(request: Request, year: str = Query(""), activity: str = Query(""), place: str = Query(""),
+                           day: str = Query("", alias="date")):
+    """The three heading lines worked out from the activity, place and date (the date line from the real calendar)."""
+    _sign_sheet_user(request)
+    try:
+        lines = sign_sheet.default_lines(year, activity, place, day)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success", "lines": lines}
+
+
+class SignSheetTitlesRequest(BaseModel):
+    activity: str = ""
+    year: str = ""
+    place: str = ""
+
+
+@app.post("/api/v1/ai/sign-sheet/headings")
+def ai_sign_sheet_headings_api(payload: SignSheetTitlesRequest, request: Request):
+    """AI wordings for the sheet's title line. Sends only the activity text, the year and the place to Google."""
+    user = current_user(request)
+    if user.get("role") not in ("teacher", "admin"):
+        raise HTTPException(status_code=403, detail="ตัวช่วย AI สำหรับครู")
+    try:
+        data = ai_assist.suggest_sign_sheet_titles(payload.model_dump(), user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"status": "success", "data": data}
+
+
+@app.get("/api/v1/sign-sheet/file")
+def sign_sheet_file_api(request: Request, term: str = Query(...), year: str = Query(...), fmt: str = Query("pdf"),
+                        line1: str = Query(""), line2: str = Query(""), line3: str = Query(""),
+                        staff: str = Query("all"), levels: str = Query("all"), cols: str = Query("guardian"),
+                        blank: int = Query(2), landscape: bool = Query(False), activity: str = Query(""),
+                        inline: bool = Query(False)):
+    """
+    The sign-in sheet as PDF or Word. staff / levels: "all", "none", or a comma list (staff ids / class levels);
+    cols: guardian (ชื่อผู้ปกครอง + เบอร์โทรศัพท์) or sign (ลายมือชื่อ + เวลามา / กลับ). Built fresh, nothing is stored.
+    """
+    _sign_sheet_user(request)
+    if fmt not in ("pdf", "docx"):
+        raise HTTPException(status_code=400, detail="เลือก PDF หรือ Word")
+    try:
+        ids = None if staff in ("", "all", "none") else [int(x) for x in staff.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="รายชื่อครูไม่ถูกต้อง")
+    lv = None if levels in ("", "all", "none") else [x for x in levels.split(",") if x.strip()]
+    try:
+        data = sign_sheet.build_docx(term.strip(), year.strip(), [line1, line2, line3], include_staff=staff != "none",
+                                     staff_ids=ids, include_students=levels != "none", levels=lv, student_cols=cols,
+                                     blank_rows=blank, landscape=landscape)
+        if fmt == "pdf":
+            try:
+                data = sign_sheet.to_pdf(data)
+            except Exception as e:
+                print(f"[WARN] sign sheet PDF failed: {e}")
+                raise HTTPException(status_code=500, detail="แปลงเป็น PDF ไม่สำเร็จ ลองดาวน์โหลดเป็น Word แทน")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    name = sign_sheet.file_name(activity, term.strip(), year.strip(), fmt)
+    kind = "application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    disp = "inline" if inline and fmt == "pdf" else f"attachment; filename*=UTF-8''{quote(name)}"
+    return Response(content=data, media_type=kind,
+                    headers={"Content-Disposition": disp, "Access-Control-Expose-Headers": "Content-Disposition"})
 
 
 @app.post("/api/v1/quizzes/links")
