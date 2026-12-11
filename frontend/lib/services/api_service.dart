@@ -2247,6 +2247,47 @@ class ApiService {
     }).toString();
   }
 
+  // ---------------------------------------------------------------- ใบข้อสอบกระดาษ (exam_paper.py)
+
+  /// ใบข้อสอบ: the four header lines + the คำสั่ง worked out for the course and the questions the teacher kept
+  /// ([kinds] = comma list of question kinds, [digits] = thai / arabic). Also says whether the school emblem exists.
+  Future<Map<String, dynamic>> getExamPaperHeading({
+    required String courseCode,
+    required String term,
+    required String year,
+    required String target,
+    required int count,
+    required double points,
+    required int minutes,
+    required String kinds,
+    required String digits,
+  }) async {
+    final r = await _examRequest('GET', '/api/v1/exam-paper/heading', query: {
+      'course_code': courseCode,
+      'term': term,
+      'year': year,
+      'target': target,
+      'count': '$count',
+      'points': '$points',
+      'minutes': '$minutes',
+      'kinds': kinds,
+      'digits': digits,
+    });
+    return Map<String, dynamic>.from(r['data']);
+  }
+
+  /// ใบข้อสอบ: sends the kept questions and the layout once; the answer is a short-lived ticket for the download links
+  Future<String> prepareExamPaper(Map<String, dynamic> body) async {
+    final r = await _examRequest('POST', '/api/v1/exam-paper/prepare', body: body);
+    return '${r['ticket']}';
+  }
+
+  /// ใบข้อสอบ: link that downloads the PDF / Word file ([part] = paper or key)
+  String examPaperFileUrl(String ticket, String fmt, {String part = 'paper', bool inline = false}) {
+    return Uri.parse('$baseUrl/api/v1/exam-paper/file')
+        .replace(queryParameters: {'ticket': ticket, 'fmt': fmt, 'part': part, 'inline': '$inline'}).toString();
+  }
+
   /// คลังเรื่อง: chapters of one subject and grade; with only the course, its subject and grade are guessed
   Future<Map<String, dynamic>> getAiTopics({required String courseCode, required String term, required String year, String? subject, String? grade}) async {
     final r = await _examRequest('GET', '/api/v1/ai/topics', query: {

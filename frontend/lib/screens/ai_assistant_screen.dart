@@ -4,10 +4,12 @@
 // and counts, and gets a draft with the key and a worked solution for each question. Nothing is saved until they send the questions they kept:
 // a quiz is made as a draft (not shown to students) tied to a column of the scores page with "คิดเป็นกี่คะแนน";
 // midterm / final questions go after the questions already in that paper. The editor opens next for the final check.
+// The kept questions can also be made into a paper exam (ใบข้อสอบกระดาษ, widgets/exam_paper_panel.dart): Word / PDF + answer key.
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/exam_paper_panel.dart';
 import '../widgets/sign_sheet_panel.dart';
 import '../widgets/slot_points.dart';
 import 'exams_screen.dart' show ExamEditorDialog;
@@ -370,7 +372,19 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                 if (_questions.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _step(6, 'ตรวจข้อสอบที่ AI ร่าง (${_keep.length}/${_questions.length} ข้อที่จะใช้)', _review()),
-                  _step(7, _target == 'quiz' ? 'สร้างเป็นแบบทดสอบย่อย และเชื่อมกับหน้าบันทึกคะแนน' : 'เพิ่มเข้า${_targets[_target]}', _sendPanel()),
+                  _step(
+                      7,
+                      'ทำเป็นใบข้อสอบกระดาษ (Word / PDF) พร้อมเฉลย',
+                      ExamPaperPanel(
+                        apiService: _api,
+                        course: _course!,
+                        term: _term,
+                        year: _year,
+                        target: _target,
+                        questions: _kept,
+                        totalPoints: _kept.fold<double>(0, (a, q) => a + _pointsOf(q)),
+                      )),
+                  _step(8, _target == 'quiz' ? 'สร้างเป็นแบบทดสอบย่อย และเชื่อมกับหน้าบันทึกคะแนน' : 'เพิ่มเข้า${_targets[_target]}', _sendPanel()),
                 ],
               ],
               ],

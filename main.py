@@ -27,6 +27,7 @@ import school_profile
 import app_credits
 import ai_assist
 import sign_sheet
+import exam_paper
 import lesson_topics
 from urllib.parse import quote
 # CRITICAL WDAC WORKAROUND for pdfplumber parsing on Windows
@@ -5972,6 +5973,94 @@ def sign_sheet_file_api(request: Request, term: str = Query(...), year: str = Qu
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     name = sign_sheet.file_name(activity, term.strip(), year.strip(), fmt)
+    kind = "application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    disp = "inline" if inline and fmt == "pdf" else f"attachment; filename*=UTF-8''{quote(name)}"
+    return Response(content=data, media_type=kind,
+                    headers={"Content-Disposition": disp, "Access-Control-Expose-Headers": "Content-Disposition"})
+
+
+# ================================================================ ใบข้อสอบกระดาษ (exam_paper.py)
+
+def _paper_user(request: Request) -> Dict[str, Any]:
+    user = current_user(request)
+    if user.get("role") not in ("teacher", "admin"):
+        raise HTTPException(status_code=403, detail="ใบข้อสอบสำหรับครูผู้สอน")
+    return user
+
+
+@app.get("/api/v1/exam-paper/heading")
+def exam_paper_heading_api(request: Request, course_code: str = Query(...), term: str = Query(...), year: str = Query(...),
+                           target: str = Query("midterm"), count: int = Query(0), points: float = Query(0),
+                           minutes: int = Query(0), kinds: str = Query(""), digits: str = Query("thai")):
+    """The header lines and the คำสั่ง worked out for this course and these questions; the page lets the teacher edit them."""
+    _paper_user(request)
+    require_course_owner(request, course_code, term, year)
+    with get_connection("school_archive.db") as conn:
+        c = conn.execute("SELECT course_name, class_level FROM courses WHERE course_code = ? AND term = ? AND year = ?;",
+                         (course_code, term, year)).fetchone()
+    if not c:
+        raise HTTPException(status_code=404, detail="ไม่พบรายวิชา")
+    dg = "arabic" if digits == "arabic" else "thai"
+    lines = exam_paper.default_lines(target=target, term=term, year=year, course_code=course_code, course_name=c["course_name"] or "",
+                                     level=c["class_level"] or "", count=count, points=points, minutes=minutes, digits=dg)
+    return {"status": "success", "data": {"lines": lines, "has_logo": bool(exam_paper.logo_path()),
+                                          "instruction": exam_paper.default_instruction([k for k in kinds.split(",") if k], dg)}}
+
+
+class ExamPaperRequest(BaseModel):
+    course_code: str
+    term: str
+    year: str
+    target: str = "midterm"
+    questions: List[Dict[str, Any]]
+    lines: List[str] = []
+    instruction: str = ""
+    name_line: bool = True
+    logo: bool = True
+    columns: int = 2
+    divider: bool = True
+    frame: bool = True
+    font_size: int = 16
+    digits: str = "thai"
+    sections: bool = True
+    summary: bool = True
+    key_explain: bool = False
+
+
+@app.post("/api/v1/exam-paper/prepare")
+def exam_paper_prepare_api(payload: ExamPaperRequest, request: Request):
+    """The questions the teacher kept + the layout choices -> a short-lived ticket (20 min, memory only) that /file turns into PDF / Word."""
+    user = _paper_user(request)
+    require_course_owner(request, payload.course_code, payload.term, payload.year)
+    try:
+        spec = exam_paper.normalize(payload.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success", "count": len(spec["questions"]),
+            "ticket": exam_paper.stash(str(user.get("code") or user.get("name") or ""), spec)}
+
+
+@app.get("/api/v1/exam-paper/file")
+def exam_paper_file_api(request: Request, ticket: str = Query(...), fmt: str = Query("pdf"), part: str = Query("paper"),
+                        inline: bool = Query(False)):
+    """part = paper (for the students) or key (answers for the teacher). Built fresh from the ticket; nothing is stored."""
+    user = _paper_user(request)
+    if fmt not in ("pdf", "docx"):
+        raise HTTPException(status_code=400, detail="เลือก PDF หรือ Word")
+    if part not in ("paper", "key"):
+        raise HTTPException(status_code=400, detail="เลือกใบข้อสอบหรือเฉลย")
+    try:
+        spec = exam_paper.fetch(ticket, str(user.get("code") or user.get("name") or ""))
+        data = exam_paper.build_docx(spec, part)
+        if fmt == "pdf":
+            try:
+                data = exam_paper.to_pdf(data)
+            except Exception as e:
+                print(f"[WARN] exam paper PDF failed: {e}")
+                raise HTTPException(status_code=500, detail="แปลงเป็น PDF ไม่สำเร็จ ลองดาวน์โหลดเป็น Word แทน")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    name = exam_paper.file_name(spec, part, fmt)
     kind = "application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     disp = "inline" if inline and fmt == "pdf" else f"attachment; filename*=UTF-8''{quote(name)}"
     return Response(content=data, media_type=kind,

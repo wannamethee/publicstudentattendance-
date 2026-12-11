@@ -317,6 +317,7 @@ TEACHER_WRITE = [
     r"/api/v1/student-photos/(stage|commit|cancel)",  # class advisor: own levels only (student_photos.py)
     r"/api/v1/settings/semesters/mark-mine",     # own view only
     r"/api/v1/leaves(/.*)?",                     # teacher leave / late arrival (endpoint check)
+    r"/api/v1/exam-paper/prepare",               # ใบข้อสอบกระดาษ: own course (endpoint check)
     r"/api/v1/ai/(generate|append-exam|sign-sheet/headings)",   # ตัวช่วย AI: ออกข้อสอบ = own course (endpoint check), หัวเรื่องบัญชีลงเวลา = any teacher; settings = admin
 ]
 # ผู้อำนวยการ: ดูได้ทุกหน้า แต่แก้ไข อัปโหลด ดาวน์โหลดไม่ได้ และล็อกหน้าบันทึกคะแนนกับหน้าตั้งค่า
@@ -334,6 +335,7 @@ DIRECTOR_NO_DOWNLOAD = [
     r"/api/v1/home-visits/[^/]+/(docx|pdf|docx-frameless)",
     r"/api/v1/home-visits-summary/(docx|pdf|docx-frameless)",
     r"/api/v1/sign-sheet/file",
+    r"/api/v1/exam-paper/file",
 ]
 # หน้าบันทึกคะแนน: ผู้อำนวยการและบุคคลทั่วไปเข้าไม่ได้ (เมนูถูกล็อกไว้อยู่แล้ว ฝั่งเซิร์ฟเวอร์กันซ้ำอีกชั้น)
 DIRECTOR_NO_GET = [
