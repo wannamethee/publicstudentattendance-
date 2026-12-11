@@ -23,6 +23,7 @@ import cloud_mode
 import failover
 import cloudsync
 import pp5_labels
+import school_logo
 import school_profile
 import app_credits
 import ai_assist
@@ -7414,9 +7415,7 @@ def api_download_home_visit_class_docx(
         rec_name = (recorded_by or rep.get("recorded_by_name") or rep.get("advisor_name") or "").strip()
         rec_date = rep.get("recorded_at") or rep.get("updated_at") or ""
 
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         photo_captions = rep.get("photo_captions") or {}
 
@@ -7481,9 +7480,7 @@ def api_download_home_visit_class_pdf(
         rec_name = (recorded_by or rep.get("recorded_by_name") or rep.get("advisor_name") or "").strip()
         rec_date = rep.get("recorded_at") or rep.get("updated_at") or ""
 
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         out_docx = home_visit_exporter.generate_class_home_visit_docx(
             report_data=rep,
@@ -7545,9 +7542,7 @@ def api_preview_home_visit_class_pdf(
         rec_name = (recorded_by or rep.get("recorded_by_name") or rep.get("advisor_name") or "").strip()
         rec_date = rep.get("recorded_at") or rep.get("updated_at") or ""
 
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         out_docx = home_visit_exporter.generate_class_home_visit_docx(
             report_data=rep,
@@ -7578,9 +7573,7 @@ def api_download_home_visit_summary_docx(
     try:
         sum_data = database.get_home_visit_summary(term=term, year=year, db_path="school_archive.db")
         school_name = school_profile.short_name()
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         sigs = database.get_school_signatories(year=year, db_path="school_archive.db")
         director_name = sigs.get("director_name") or ""
@@ -7614,9 +7607,7 @@ def api_download_home_visit_summary_pdf(
         sigs = database.get_school_signatories(year=year, db_path="school_archive.db")
         director_name = sigs.get("director_name") or ""
 
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         out_docx = home_visit_exporter.generate_school_summary_docx(
             summary_data=sum_data,
@@ -7646,9 +7637,7 @@ def api_preview_home_visit_summary_pdf(
         sigs = database.get_school_signatories(year=year, db_path="school_archive.db")
         director_name = sigs.get("director_name") or ""
 
-        logo_path = Path("school_logo.png")
-        if not logo_path.exists():
-            logo_path = None
+        logo_path = school_logo.path()
 
         out_docx = home_visit_exporter.generate_school_summary_docx(
             summary_data=sum_data,

@@ -1,3 +1,4 @@
+import school_logo
 import school_profile
 import io
 import json
@@ -377,8 +378,8 @@ def generate_attendance_summary_pdf(
     title_cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
 
     # Insert logo if available
-    logo_path = Path("uploads/school_logo.png")
-    if logo_path.exists():
+    logo_path = school_logo.path()
+    if logo_path:
         try:
             p_logo = logo_cell.paragraphs[0]
             p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER

@@ -30,7 +30,9 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Cm, Pt
 
+import database
 import exams
+import school_logo
 import school_profile
 from sign_sheet import FONT, THAI_DIGITS, to_pdf  # noqa: F401  (to_pdf: the converter every report uses)
 
@@ -128,14 +130,13 @@ def _school_name(db_path: str) -> str:
         return ""
 
 
+LOGO_TYPES = school_logo.LOGO_TYPES
+
+
 def logo_path(db_path: str = DB) -> Optional[str]:
-    """The school emblem for the header (a picture Word can place: png / jpg), or None."""
-    try:
-        from excel_mapper import get_effective_pp5_logo_path
-        p = get_effective_pp5_logo_path(db_path)
-    except Exception:
-        return None
-    return p if p and Path(p).exists() and Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".bmp") else None
+    """The emblem for the header: the school logo of the settings page, the same one every printed document uses
+    (school_logo.py, owner 2026-12-11). None = no emblem."""
+    return school_logo.path(db_path)
 
 
 # ---------------------------------------------------------------- what the header says before the teacher edits it
@@ -292,9 +293,10 @@ def _small_logo(path: str, height_px: int = 360):
     try:
         from PIL import Image
         im = Image.open(path)
-        if im.height <= height_px:
+        if im.height <= height_px and Path(str(path)).suffix.lower() != ".webp":     # Word cannot place a .webp: it becomes a PNG
             return path
-        im = im.resize((max(1, round(im.width * height_px / im.height)), height_px), Image.LANCZOS)
+        if im.height > height_px:
+            im = im.resize((max(1, round(im.width * height_px / im.height)), height_px), Image.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "PNG", optimize=True)
         buf.seek(0)

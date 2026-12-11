@@ -372,18 +372,24 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                 if (_questions.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _step(6, 'ตรวจข้อสอบที่ AI ร่าง (${_keep.length}/${_questions.length} ข้อที่จะใช้)', _review()),
-                  _step(
-                      7,
-                      'ทำเป็นใบข้อสอบกระดาษ (Word / PDF) พร้อมเฉลย',
-                      ExamPaperPanel(
-                        apiService: _api,
-                        course: _course!,
-                        term: _term,
-                        year: _year,
-                        target: _target,
-                        questions: _kept,
-                        totalPoints: _kept.fold<double>(0, (a, q) => a + _pointsOf(q)),
-                      )),
+                ],
+                const SizedBox(height: 4),
+                _step(
+                    7,
+                    'ทำเป็นใบข้อสอบกระดาษ (Word / PDF) พร้อมเฉลย',
+                    ExamPaperPanel(
+                      key: ValueKey('${_course!['course_code']}|$_target'),   // another course or kind of paper starts a fresh header
+                      apiService: _api,
+                      course: _course!,
+                      term: _term,
+                      year: _year,
+                      target: _target,
+                      questions: _kept,
+                      totalPoints: _kept.fold<double>(0, (a, q) => a + _pointsOf(q)),
+                      plannedCount: _kinds.fold<int>(0, (a, k) => a + (_counts[k] ?? 0)),
+                      plannedKinds: [for (final k in _kinds) if ((_counts[k] ?? 0) > 0) k],
+                    )),
+                if (_questions.isNotEmpty) ...[
                   _step(8, _target == 'quiz' ? 'สร้างเป็นแบบทดสอบย่อย และเชื่อมกับหน้าบันทึกคะแนน' : 'เพิ่มเข้า${_targets[_target]}', _sendPanel()),
                 ],
               ],

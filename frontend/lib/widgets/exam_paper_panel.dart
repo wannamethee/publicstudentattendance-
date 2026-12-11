@@ -24,6 +24,11 @@ class ExamPaperPanel extends StatefulWidget {
 
   /// their raw points added up (per statement / pair / blank for the sets)
   final double totalPoints;
+
+  /// before the AI has drafted anything: how many questions of which kinds the teacher asked for, so the header
+  /// (จำนวนข้อ, คะแนนเต็ม, คำสั่ง) can already be seen and edited
+  final int plannedCount;
+  final List<String> plannedKinds;
   const ExamPaperPanel({
     super.key,
     required this.apiService,
@@ -33,6 +38,8 @@ class ExamPaperPanel extends StatefulWidget {
     required this.target,
     required this.questions,
     required this.totalPoints,
+    this.plannedCount = 0,
+    this.plannedKinds = const [],
   });
 
   @override
@@ -65,9 +72,12 @@ class _ExamPaperPanelState extends State<ExamPaperPanel> {
 
   List<String> get _kinds {
     const order = ['choice', 'truefalse', 'match', 'number', 'text', 'cloze', 'photo'];
-    final have = widget.questions.map((q) => '${q['type']}').toSet();
+    final have = widget.questions.isNotEmpty ? widget.questions.map((q) => '${q['type']}').toSet() : widget.plannedKinds.toSet();
     return [for (final k in order) if (have.contains(k)) k];
   }
+
+  int get _count => widget.questions.isNotEmpty ? widget.questions.length : widget.plannedCount;
+  double get _points => widget.questions.isNotEmpty ? widget.totalPoints : widget.plannedCount.toDouble();
 
   @override
   void initState() {
@@ -81,6 +91,8 @@ class _ExamPaperPanelState extends State<ExamPaperPanel> {
     super.didUpdateWidget(old);
     if (old.questions.length != widget.questions.length ||
         old.totalPoints != widget.totalPoints ||
+        old.plannedCount != widget.plannedCount ||
+        old.plannedKinds.join(',') != widget.plannedKinds.join(',') ||
         old.target != widget.target ||
         old.course['course_code'] != widget.course['course_code'] ||
         old.questions.map((q) => q['type']).join(',') != widget.questions.map((q) => q['type']).join(',')) {
@@ -111,8 +123,8 @@ class _ExamPaperPanelState extends State<ExamPaperPanel> {
           term: widget.term,
           year: widget.year,
           target: widget.target,
-          count: widget.questions.length,
-          points: widget.totalPoints,
+          count: _count,
+          points: _points,
           minutes: _minutesValue,
           kinds: _kinds.join(','),
           digits: _digits,
@@ -190,7 +202,23 @@ class _ExamPaperPanelState extends State<ExamPaperPanel> {
     final canDownload = _api.currentUser?.canDownload ?? true;
     final off = !canDownload || _busy || widget.questions.isEmpty;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text('ใช้ข้อที่เลือก ${widget.questions.length} ข้อ  •  รวม ${_pts(widget.totalPoints)} คะแนนดิบ  •  จัดหน้า A4 ตามตัวอย่างข้อสอบของโรงเรียน',
+      if (widget.questions.isEmpty)
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.blue.shade200)),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(Icons.info_outline, size: 18, color: Colors.blue.shade700),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(
+                    'หัวกระดาษด้านล่างเตรียมไว้ให้แล้วตามรายวิชาและจำนวนข้อที่ตั้งไว้ แก้ไขได้เลย • ปุ่มดาวน์โหลด Word / PDF จะใช้ได้เมื่อ AI ร่างข้อสอบเสร็จและมีข้อที่เลือกไว้อย่างน้อย 1 ข้อ',
+                    style: TextStyle(fontSize: 13, color: Colors.blue.shade900))),
+          ]),
+        ),
+      Text(widget.questions.isEmpty
+              ? 'ตั้งไว้ $_count ข้อ  •  จัดหน้า A4 ตามตัวอย่างข้อสอบของโรงเรียน'
+              : 'ใช้ข้อที่เลือก ${widget.questions.length} ข้อ  •  รวม ${_pts(widget.totalPoints)} คะแนนดิบ  •  จัดหน้า A4 ตามตัวอย่างข้อสอบของโรงเรียน',
           style: TextStyle(color: Colors.grey.shade700)),
       const SizedBox(height: 10),
       Row(children: [
