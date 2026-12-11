@@ -5992,7 +5992,8 @@ def _paper_user(request: Request) -> Dict[str, Any]:
 @app.get("/api/v1/exam-paper/heading")
 def exam_paper_heading_api(request: Request, course_code: str = Query(...), term: str = Query(...), year: str = Query(...),
                            target: str = Query("midterm"), count: int = Query(0), points: float = Query(0),
-                           minutes: int = Query(0), kinds: str = Query(""), digits: str = Query("thai")):
+                           minutes: int = Query(0), kinds: str = Query(""), digits: str = Query("thai"),
+                           style: str = Query("classic"), lang: str = Query("th")):
     """The header lines and the คำสั่ง worked out for this course and these questions; the page lets the teacher edit them."""
     _paper_user(request)
     require_course_owner(request, course_code, term, year)
@@ -6001,11 +6002,14 @@ def exam_paper_heading_api(request: Request, course_code: str = Query(...), term
                          (course_code, term, year)).fetchone()
     if not c:
         raise HTTPException(status_code=404, detail="ไม่พบรายวิชา")
-    dg = "arabic" if digits == "arabic" else "thai"
+    lang = "en" if lang == "en" else "th"
+    dg = "arabic" if (digits == "arabic" or lang == "en") else "thai"
     lines = exam_paper.default_lines(target=target, term=term, year=year, course_code=course_code, course_name=c["course_name"] or "",
-                                     level=c["class_level"] or "", count=count, points=points, minutes=minutes, digits=dg)
+                                     level=c["class_level"] or "", count=count, points=points, minutes=minutes, digits=dg,
+                                     style=style, lang=lang)
     return {"status": "success", "data": {"lines": lines, "has_logo": bool(exam_paper.logo_path()),
-                                          "instruction": exam_paper.default_instruction([k for k in kinds.split(",") if k], dg)}}
+                                          "instruction": exam_paper.default_instruction([k for k in kinds.split(",") if k], dg, lang),
+                                          "styles": exam_paper.header_styles()}}
 
 
 class ExamPaperRequest(BaseModel):
@@ -6026,6 +6030,8 @@ class ExamPaperRequest(BaseModel):
     sections: bool = True
     summary: bool = True
     key_explain: bool = False
+    header_style: str = "classic"
+    lang: str = "th"
 
 
 @app.post("/api/v1/exam-paper/prepare")

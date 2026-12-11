@@ -2249,8 +2249,8 @@ class ApiService {
 
   // ---------------------------------------------------------------- ใบข้อสอบกระดาษ (exam_paper.py)
 
-  /// ใบข้อสอบ: the four header lines + the คำสั่ง worked out for the course and the questions the teacher kept
-  /// ([kinds] = comma list of question kinds, [digits] = thai / arabic). Also says whether the school emblem exists.
+  /// ใบข้อสอบ: the header lines + the คำสั่ง worked out for the course and the questions the teacher kept
+  /// ([kinds] = comma list of question kinds, [digits] = thai / arabic, [style] = the header style, which decides how the lines are cut into fields, [lang] = th / en: the paper's language). Also says whether the school emblem exists.
   Future<Map<String, dynamic>> getExamPaperHeading({
     required String courseCode,
     required String term,
@@ -2261,6 +2261,8 @@ class ApiService {
     required int minutes,
     required String kinds,
     required String digits,
+    String style = 'classic',
+    String lang = 'th',
   }) async {
     final r = await _examRequest('GET', '/api/v1/exam-paper/heading', query: {
       'course_code': courseCode,
@@ -2272,6 +2274,8 @@ class ApiService {
       'minutes': '$minutes',
       'kinds': kinds,
       'digits': digits,
+      'style': style,
+      'lang': lang,
     });
     return Map<String, dynamic>.from(r['data']);
   }

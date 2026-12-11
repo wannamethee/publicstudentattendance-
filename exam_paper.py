@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import docx
 from docx.enum.section import WD_SECTION
-from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT, WD_TAB_LEADER
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
@@ -50,9 +50,125 @@ KIND_RULE = {
     "cloze": "ให้นักเรียนเติมคำลงในช่องว่างของข้อความให้ได้ใจความสมบูรณ์",
     "photo": "ให้นักเรียนแสดงวิธีทำหรืออธิบายเหตุผลให้ชัดเจน",
 }
+# The same words for a paper set in English (spec["lang"] == "en"; owner 2026-12-11).
+KIND_NAME_EN = {"choice": "Multiple choice", "truefalse": "True / False", "match": "Matching", "number": "Numerical answer",
+                "text": "Fill in the blank", "cloze": "Fill in the blanks (passage)", "photo": "Written answer (show your work)"}
+KIND_RULE_EN = {
+    "choice": "Choose the one best answer and mark an X on the answer sheet.",
+    "truefalse": "Read each statement and write True or False in the brackets.",
+    "match": "Match each item on the left with a choice on the right by writing its letter in the brackets.",
+    "number": "Work out the answer and write the number in the blank.",
+    "text": "Write the correct word or phrase in the blank.",
+    "cloze": "Fill in each blank so that the passage is complete and makes sense.",
+    "photo": "Show your working or explain your reasoning clearly.",
+}
+EXAM_EN = {"quiz": "Quiz", "midterm": "Midterm Examination", "final": "Final Examination"}
+_TXT = {
+    "th": {"part": "ตอนที่", "directions": "คำสั่ง", "summary_head": "คำชี้แจง", "name": "ชื่อ-นามสกุล", "name_short": "ชื่อ-สกุล",
+           "room": "ห้อง", "class_room": "ชั้น/ห้อง", "grade": "ชั้น", "no": "เลขที่", "score": "คะแนนที่ได้", "checker": "ผู้ตรวจ",
+           "page": "หน้า ", "answer": "ตอบ", "bank": "คำที่ใช้เติม:  ", "key": " (เฉลย)", "solution": "วิธีทำ / เหตุผล: ",
+           "rubric": "(ครูตรวจตามเกณฑ์)", "true": "ถูก", "false": "ผิด", "default_title": "ข้อสอบ"},
+    "en": {"part": "Part", "directions": "Directions", "summary_head": "Directions", "name": "Name", "name_short": "Name",
+           "room": "Class", "class_room": "Class", "grade": "Class", "no": "No.", "score": "Score", "checker": "Checked by",
+           "page": "Page ", "answer": "Answer", "bank": "Word bank:  ", "key": " (Answer Key)", "solution": "Solution / reasoning: ",
+           "rubric": "(marked by the teacher with the rubric)", "true": "True", "false": "False", "default_title": "Examination"},
+}
+
+
+def tx(lang: str, key: str) -> str:
+    return _TXT["en" if lang == "en" else "th"][key]
+
+
+def kind_name(kind: str, lang: str = "th") -> str:
+    return (KIND_NAME_EN if lang == "en" else KIND_NAME)[kind]
+
+
+def kind_rule(kind: str, lang: str = "th") -> str:
+    return (KIND_RULE_EN if lang == "en" else KIND_RULE)[kind]
+
+
+def _plural(n: Any, word: str) -> str:
+    return f"{n} {word}" + ("" if str(n) == "1" else "s")
+
+
+def count_q_text(n: int, digits: str = "thai", lang: str = "th") -> str:
+    return _plural(n, "question") if lang == "en" else f"จำนวน {num(n, digits)} ข้อ"
+
+
+def points_text(p: float, digits: str = "thai", lang: str = "th") -> str:
+    return _plural(fmt_points(p), "point") if lang == "en" else f"{num(fmt_points(p), digits)} คะแนน"
+
+
+def full_marks_text(p: float, digits: str = "thai", lang: str = "th") -> str:
+    return f"Total score: {fmt_points(p)}" if lang == "en" else f"คะแนนเต็ม {num(fmt_points(p), digits)} คะแนน"
+# The look of the head of the paper, picked by a click on the page (owner 2026-12-11: the head differs from school to school).
+# "layout" picks the renderer: center = emblem on top and centred lines | side = emblem on the left, centred lines, a bordered
+# score box on the right | box = centred lines, then a bordered table for name / class / number / scores | banner = a bordered
+# box, emblem on the left, left-aligned lines | three = emblem on top, every line has a left and a right field | fields = bold
+# school name, then lines of up to three fields (left / middle / right), then boxed name / class / number fields.
+# A header line may hold several fields, separated by | (only banner / three / fields lay them out; the other layouts join them
+# with spaces). "bold" (default True) = the lines are bold. "preset" is the set of page options that usually goes with the
+# style; the page applies it and the teacher can still change every option.
+HEADER_STYLES = (
+    {"id": "classic", "name": "คลาสสิก", "layout": "center",
+     "desc": "ตราโรงเรียนอยู่กลางบน ชื่อข้อสอบตรงกลาง มีกรอบรอบหน้ากระดาษ สองคอลัมน์มีเส้นแบ่ง",
+     "preset": {"columns": 2, "divider": True, "frame": True, "logo": True, "name_line": True, "sections": True, "summary": True}},
+    {"id": "summary", "name": "ตารางสรุปตอน", "layout": "center",
+     "desc": "ไม่มีกรอบและเส้นแบ่ง สองคอลัมน์ มีตารางคำชี้แจงและคะแนนของแต่ละตอน",
+     "preset": {"columns": 2, "divider": False, "frame": False, "logo": False, "name_line": True, "sections": True, "summary": True}},
+    {"id": "side", "name": "ตราซ้าย + กล่องคะแนน", "layout": "side",
+     "desc": "ตราโรงเรียนอยู่ซ้าย ชื่อข้อสอบตรงกลาง กล่องคะแนนที่ได้อยู่ขวา",
+     "preset": {"columns": 2, "divider": True, "frame": False, "logo": True, "name_line": True, "sections": True, "summary": True}},
+    {"id": "box", "name": "กล่องข้อมูลนักเรียน", "layout": "box",
+     "desc": "ชื่อข้อสอบตรงกลาง ใต้ลงมาเป็นกล่องชื่อ-นามสกุล ชั้น เลขที่ และคะแนน มีกรอบรอบหน้า",
+     "preset": {"columns": 2, "divider": True, "frame": True, "logo": True, "name_line": True, "sections": True, "summary": True}},
+    {"id": "plain", "name": "เรียบ คอลัมน์เดียว", "layout": "center",
+     "desc": "ไม่มีตราและกรอบ คอลัมน์เดียวเต็มหน้า เหมาะกับข้อสอบอัตนัยหรือใบงาน",
+     "preset": {"columns": 1, "divider": False, "frame": False, "logo": False, "name_line": True, "sections": True, "summary": False}},
+    {"id": "light", "name": "ตรากลาง ไม่มีกรอบ", "layout": "center", "bold": False,
+     "desc": "ตราโรงเรียนอยู่กลางบน ข้อความตรงกลางตัวอักษรปกติ ไม่มีกรอบ ใส่ได้ถึง 5 บรรทัด เช่น ข้อสอบวิชาภาษาอังกฤษ",
+     "preset": {"columns": 2, "divider": True, "frame": False, "logo": True, "name_line": True, "sections": True, "summary": False}},
+    {"id": "banner", "name": "กรอบตราซ้าย ข้อความชิดซ้าย", "layout": "banner", "bold": False,
+     "desc": "หัวกระดาษเป็นกรอบสี่เหลี่ยม ตราอยู่ซ้าย ข้อความชิดซ้ายหลายบรรทัด ใช้ | คั่นช่องในบรรทัดเดียวกัน",
+     "preset": {"columns": 1, "divider": False, "frame": False, "logo": True, "name_line": True, "sections": True, "summary": True}},
+    {"id": "three", "name": "ตรากลาง ข้อความซ้าย-ขวา", "layout": "three", "bold": False,
+     "desc": "ตราอยู่กลางบน แต่ละบรรทัดมีข้อความชิดซ้ายและชิดขวา ใช้ | คั่น ใต้หัวกระดาษเป็นเส้นประ",
+     "preset": {"columns": 2, "divider": False, "frame": False, "logo": True, "name_line": True, "sections": True, "summary": False}},
+    {"id": "fields", "name": "ชื่อโรงเรียนหนา + ช่องกรอก", "layout": "fields",
+     "desc": "ชื่อโรงเรียนตัวหนาตรงกลาง บรรทัดถัดไปแบ่งเป็น 3 ช่อง ซ้าย-กลาง-ขวา (ใช้ | คั่น) แล้วช่องกรอกชื่อ ชั้น เลขที่ ในกรอบ",
+     "preset": {"columns": 1, "divider": False, "frame": False, "logo": True, "name_line": True, "sections": True, "summary": False}},
+)
+
+
+def header_styles() -> List[Dict[str, Any]]:
+    """The styles for the page (copies, so nobody changes the list by accident)."""
+    return [{**st, "preset": dict(st["preset"])} for st in HEADER_STYLES]
+
+
+def _style_of(style_id: Any) -> Dict[str, Any]:
+    for st in HEADER_STYLES:
+        if st["id"] == style_id:
+            return st
+    return HEADER_STYLES[0]
+
+
+def _layout_of(style_id: Any) -> str:
+    return _style_of(style_id)["layout"]
+
+
+def _fields(line: Any) -> List[str]:
+    """The fields of a header line: the parts between | with the empty ones dropped."""
+    return [x.strip() for x in str(line or "").split("|") if x.strip()]
+
+
+def _flat(line: Any) -> str:
+    """A header line on one piece (for the layouts that do not lay fields out): the fields joined by wide spaces."""
+    return "\u00a0\u00a0\u00a0".join(_fields(line))
+
+
 MAX_QUESTIONS = 200
 MAX_TEXT = 4000
-MAX_LINES = 4                       # title / course / school + class / number of questions, marks, time
+MAX_LINES = 5                       # title / course / school + class / number of questions, marks, time / one free line
 TICKET_TTL = 20 * 60
 TICKET_MAX = 40
 _CTL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")      # control characters Word cannot store in a file
@@ -98,7 +214,7 @@ def question_points(q: Dict[str, Any]) -> float:
     return p
 
 
-def minutes_text(minutes: Any, digits: str = "thai") -> str:
+def minutes_text(minutes: Any, digits: str = "thai", lang: str = "th") -> str:
     try:
         m = int(minutes or 0)
     except (TypeError, ValueError):
@@ -106,12 +222,24 @@ def minutes_text(minutes: Any, digits: str = "thai") -> str:
     if m <= 0:
         return ""
     h, r = divmod(m, 60)
+    if lang == "en":
+        return " ".join(([_plural(h, "hour")] if h else []) + ([_plural(r, "minute")] if r else []))
     parts = ([f"{num(h, digits)} ชั่วโมง"] if h else []) + ([f"{num(r, digits)} นาที"] if r else [])
     return " ".join(parts)
 
 
-def level_text(level: str, digits: str = "thai") -> str:
-    """'ม.2' -> 'ชั้นมัธยมศึกษาปีที่ ๒'; several levels or an odd name are printed as they are."""
+def level_text(level: str, digits: str = "thai", lang: str = "th") -> str:
+    """'ม.2' -> 'ชั้นมัธยมศึกษาปีที่ ๒' ('Grade 8 (M.2)' in English); several levels or an odd name are printed as they are."""
+    if lang == "en":
+        names = []
+        for part in re.split(r"\s*[,/]\s*", str(level or "").strip()):
+            m = re.match(r"^(ม|ป|อ)\.?\s*(\d+)$", part)
+            if m:
+                k = int(m.group(2))
+                names.append({"ม": f"Grade {k + 6} (M.{k})", "ป": f"Grade {k} (P.{k})", "อ": f"Kindergarten {k}"}[m.group(1)])
+            elif part:
+                names.append(part)
+        return " and ".join(names)
     out = []
     for part in re.split(r"\s*[,/]\s*", str(level or "").strip()):
         m = re.match(r"^(ม|ป|อ)\.?\s*(\d+)$", part)
@@ -145,33 +273,73 @@ def kinds_in(questions: List[Dict[str, Any]]) -> List[str]:
     return [k for k in KIND_ORDER if k in present]
 
 
-def default_instruction(kinds: List[str], digits: str = "thai") -> str:
+def default_instruction(kinds: List[str], digits: str = "thai", lang: str = "th") -> str:
     kinds = [k for k in KIND_ORDER if k in set(kinds or [])]
     if not kinds:
         return ""
     if len(kinds) == 1:
-        return KIND_RULE[kinds[0]]
+        return kind_rule(kinds[0], lang)
+    if lang == "en":
+        return f"This test has {len(kinds)} parts. Read the directions of each part and answer correctly."
     return f"ข้อสอบนี้มี {num(len(kinds), digits)} ตอน ให้นักเรียนอ่านคำสั่งของแต่ละตอนแล้วตอบให้ถูกต้อง"
 
 
 def default_lines(*, target: str, term: str, year: str, course_code: str, course_name: str, level: str, count: int,
-                  points: float, minutes: int = 0, digits: str = "thai", db_path: str = DB) -> List[str]:
-    """Title / course / class + school / number of questions, full marks, time."""
+                  points: float, minutes: int = 0, digits: str = "thai", style: str = "classic", lang: str = "th",
+                  db_path: str = DB) -> List[str]:
+    """Title / course / class + school / number of questions, full marks, time (+ one free line). The styles that lay several
+    fields on a line (banner / three / fields) get the same facts cut into fields separated by |. lang 'en' words every line
+    in English (Arabic digits, the academic year as a CE year, grade instead of ชั้น)."""
+    en = lang == "en"
+    if en:
+        digits = "arabic"
     t, y = num(str(term).strip(), digits), num(str(year).strip(), digits)
-    if target == "quiz":
-        title = f"แบบทดสอบย่อย ภาคเรียนที่ {t} ประจำปีการศึกษา {y}"
-    else:
-        title = f"{TARGET_TITLE.get(target, 'ข้อสอบ')} {t} ประจำปีการศึกษา {y}"
     code = str(course_code or "").strip()
     if code and not re.search(r"[A-Za-z]", code):
         code = num(code, digits)         # a code with Latin letters (I20202) keeps its digits
-    course = " ".join(x for x in (f"รายวิชา{course_name}".strip() if course_name else "", f"รหัสวิชา {code}" if code else "") if x)
-    where = " ".join(x for x in (level_text(level, digits), _school_name(db_path)) if x)
-    when = minutes_text(minutes, digits)
-    stats = "      ".join(x for x in (f"จำนวน {num(count, digits)} ข้อ" if count else "",
-                                     f"คะแนนเต็ม {num(fmt_points(points), digits)} คะแนน" if points else "",
-                                     f"เวลา {when}" if when else "") if x)
-    return [title, course, where, stats]
+    level_s = level_text(level, digits, lang)
+    school = _school_name(db_path)
+    when = minutes_text(minutes, digits, lang)
+    if en:
+        y_ce = str(int(y) - 543) if y.isdigit() and int(y) > 2400 else y
+        exam = EXAM_EN.get(target, "Examination")
+        term_t, year_t = f"Semester {t}", f"Academic Year {y_ce}"
+        title = f"{exam}, {term_t}, {year_t}"
+        course_t = f"Course: {course_name}" if course_name else ""
+        code_t = f"Course code: {code}" if code else ""
+        count_t = f"Number of questions: {count}" if count else ""
+        points_t = f"Total score: {fmt_points(points)}" if points else ""
+        time_t = f"Time allowed: {when}" if when else ""
+    else:
+        exam = {"quiz": "แบบทดสอบย่อย", "midterm": "ข้อสอบกลางภาค", "final": "ข้อสอบปลายภาค"}.get(target, "ข้อสอบ")
+        term_t, year_t = f"ภาคเรียนที่ {t}", f"ปีการศึกษา {y}"
+        if target == "quiz":
+            title = f"แบบทดสอบย่อย ภาคเรียนที่ {t} ประจำปีการศึกษา {y}"
+        else:
+            title = f"{TARGET_TITLE.get(target, 'ข้อสอบ')} {t} ประจำปีการศึกษา {y}"
+        course_t = f"รายวิชา{course_name}".strip() if course_name else ""
+        code_t = f"รหัสวิชา {code}" if code else ""
+        count_t = count_q_text(count, digits) if count else ""
+        points_t = full_marks_text(points, digits) if points else ""
+        time_t = f"เวลา {when}" if when else ""
+    # English words run together when the spaces are squeezed to one, so its lines are cut into fields with | (printed as wide spaces)
+    glue, wide = (" | ", " | ") if en else (" ", "      ")
+    course = glue.join(x for x in (course_t, code_t) if x)
+    where = glue.join(x for x in (level_s, school) if x)
+    stats = wide.join(x for x in (count_t, points_t, time_t) if x)
+    lines = [title, course, where, stats]
+    if style in ("banner", "three", "fields"):
+        def join(*parts: str) -> str:
+            return " | ".join(x for x in parts if x)
+
+        if style == "three":
+            lines = [join(exam, f"{term_t} {year_t}"), join(" ".join(x for x in (course_t, code_t) if x), level_s),
+                     join(" ".join(x for x in (count_t, points_t, time_t) if x), school)]
+        elif style == "fields":
+            lines = [school, join(exam, term_t, year_t), join(course_t, code_t, level_s), join(count_t, points_t, time_t)]
+        else:
+            lines = [school, join(exam, level_s, f"{term_t} {year_t}"), join(code_t, course_t, time_t), join(count_t, points_t)]
+    return lines + [""] * (MAX_LINES - len(lines))
 
 
 # ---------------------------------------------------------------- the request
@@ -180,7 +348,8 @@ def normalize(raw: Dict[str, Any], db_path: str = DB) -> Dict[str, Any]:
     questions = _deep_clean(exams.clean_questions(list(raw.get("questions") or [])[:MAX_QUESTIONS]))
     if not questions:
         raise ValueError("ไม่มีข้อสอบให้ทำใบข้อสอบ เลือกข้ออย่างน้อย 1 ข้อ")
-    digits = "arabic" if str(raw.get("digits")) == "arabic" else "thai"
+    lang = "en" if str(raw.get("lang")) == "en" else "th"
+    digits = "arabic" if (lang == "en" or str(raw.get("digits")) == "arabic") else "thai"        # English never prints Thai digits
     try:
         size = int(raw.get("font_size") or 16)
     except (TypeError, ValueError):
@@ -190,12 +359,13 @@ def normalize(raw: Dict[str, Any], db_path: str = DB) -> Dict[str, Any]:
     lines += [""] * (MAX_LINES - len(lines))
     instruction = clean_text(raw.get("instruction"), 800)
     return {
-        "questions": questions, "kinds": kinds, "digits": digits, "font_size": max(12, min(size, 20)),
+        "questions": questions, "kinds": kinds, "digits": digits, "lang": lang, "font_size": max(12, min(size, 20)),
         "lines": lines, "instruction": instruction,
         "name_line": bool(raw.get("name_line", True)), "logo": bool(raw.get("logo", True)),
         "columns": 1 if int(raw.get("columns") or 2) == 1 else 2, "divider": bool(raw.get("divider", True)),
         "frame": bool(raw.get("frame", True)), "sections": bool(raw.get("sections", True)), "summary": bool(raw.get("summary", True)),
         "key_explain": bool(raw.get("key_explain", False)),
+        "header_style": str(raw.get("header_style")) if str(raw.get("header_style")) in {st["id"] for st in HEADER_STYLES} else "classic",
         "target": str(raw.get("target") or "midterm"), "course_code": clean_text(raw.get("course_code"), 40),
         "term": clean_text(raw.get("term"), 8), "year": clean_text(raw.get("year"), 8),
     }
@@ -244,7 +414,7 @@ _PPR_AFTER_PBDR = ("w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:w
 
 def _para(container, text: str = "", size: float = 16, *, bold: bool = False, italic: bool = False, underline: bool = False,
           align=WD_ALIGN_PARAGRAPH.LEFT, left: float = 0, hanging: float = 0, before: float = 0, after: float = 0,
-          keep_next: bool = False, tabs: Tuple = (), rule: bool = False):
+          keep_next: bool = False, tabs: Tuple = (), rule: Any = False):
     p = container.add_paragraph()
     pf = p.paragraph_format
     pf.alignment = align
@@ -259,8 +429,9 @@ def _para(container, text: str = "", size: float = 16, *, bold: bool = False, it
     for pos, kind, leader in tabs:
         pf.tab_stops.add_tab_stop(Cm(pos), kind, leader)
     if rule:
+        kind_of_line = rule if isinstance(rule, str) else "single"
         p._p.get_or_add_pPr().insert_element_before(
-            parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="8" w:space="1" w:color="000000"/></w:pBdr>'),
+            parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="{kind_of_line}" w:sz="8" w:space="1" w:color="000000"/></w:pBdr>'),
             *_PPR_AFTER_PBDR)
     if text:
         _run(p, text, size, bold=bold, italic=italic, underline=underline)
@@ -310,14 +481,18 @@ class _Ctx:
     def __init__(self, spec: Dict[str, Any], col_w: float):
         self.size = spec["font_size"]
         self.digits = spec["digits"]
+        self.lang = spec.get("lang", "th")
         self.col_w = col_w
 
 
-def _labels(q: Dict[str, Any]) -> str:
-    return exams.CHOICE_LABELS.get(q.get("labels"), exams.THAI_LETTERS)      # ก ข ค ง จ unless the question says a. b. c. / 1. 2. 3.
+def _labels(q: Dict[str, Any], lang: str = "th") -> str:
+    # ก ข ค ง จ unless the question says a. b. c. / 1. 2. 3. (an English paper defaults to a b c d e)
+    return exams.CHOICE_LABELS.get(q.get("labels"), exams.CHOICE_LABELS["latin"] if lang == "en" else exams.THAI_LETTERS)
 
 
-def _match_letters(q: Dict[str, Any]) -> str:
+def _match_letters(q: Dict[str, Any], lang: str = "th") -> str:
+    if lang == "en":
+        return exams.MATCH_LETTERS["latin"]
     return exams.MATCH_LETTERS.get(q.get("letters"), exams.MATCH_LETTERS["thai"])
 
 
@@ -337,7 +512,7 @@ def _choices_per_line(choices: List[str], ctx: _Ctx) -> int:
 
 def _pts_suffix(q: Dict[str, Any], ctx: _Ctx) -> str:
     pts = question_points(q)
-    return f" ({num(fmt_points(pts), ctx.digits)} คะแนน)" if abs(pts - 1) > 1e-9 else ""
+    return f" ({points_text(pts, ctx.digits, ctx.lang)})" if abs(pts - 1) > 1e-9 else ""
 
 
 def _stem(doc, n: int, q: Dict[str, Any], ctx: _Ctx, text: Optional[str] = None, keep_next: bool = True):
@@ -355,7 +530,7 @@ def _dots(doc, ctx: _Ctx, label: str = "", tail: str = "", left: float = 0.9, ke
 def _write_question(doc, n: int, q: Dict[str, Any], ctx: _Ctx) -> None:
     kind = q["type"]
     if kind == "choice":
-        letters = _labels(q)
+        letters = _labels(q, ctx.lang)
         _stem(doc, n, q, ctx)
         cs = [clean_text(c, 600) for c in q["choices"]]
         per = _choices_per_line(cs, ctx)
@@ -373,10 +548,10 @@ def _write_question(doc, n: int, q: Dict[str, Any], ctx: _Ctx) -> None:
                 _para(doc, text, ctx.size, left=1.0, hanging=0, keep_next=r < len(rows) - 1, tabs=tabs)
     elif kind == "number":
         _stem(doc, n, q, ctx)
-        _dots(doc, ctx, "ตอบ", clean_text(q.get("unit"), 40))
+        _dots(doc, ctx, tx(ctx.lang, "answer"), clean_text(q.get("unit"), 40))
     elif kind == "text":
         _stem(doc, n, q, ctx)
-        _dots(doc, ctx, "ตอบ")
+        _dots(doc, ctx, tx(ctx.lang, "answer"))
     elif kind == "truefalse":
         _stem(doc, n, q, ctx)
         items = q["items"]
@@ -384,7 +559,7 @@ def _write_question(doc, n: int, q: Dict[str, Any], ctx: _Ctx) -> None:
             _para(doc, f"(……….)\t{clean_text(it.get('text'), 600)}", ctx.size, left=2.6, hanging=1.7, keep_next=i < len(items) - 1)
     elif kind == "match":
         _stem(doc, n, q, ctx)
-        letters = _match_letters(q)
+        letters = _match_letters(q, ctx.lang)
         indent = 0.9                                  # the table starts under the question's text, not under its number
         left_w = (ctx.col_w - indent) * 0.50
         t = doc.add_table(rows=1, cols=2)
@@ -417,7 +592,7 @@ def _write_question(doc, n: int, q: Dict[str, Any], ctx: _Ctx) -> None:
         _stem(doc, n, q, ctx)
         _para(doc, _BLANK.sub(blank, clean_text(q.get("text"))), ctx.size, left=0.9, keep_next=bool(q.get("bank")))
         if q.get("bank"):
-            _para(doc, "คำที่ใช้เติม:  " + "  •  ".join(clean_text(w, 80) for w in q["bank"]), ctx.size - 1, italic=True, left=0.9, before=2)
+            _para(doc, tx(ctx.lang, "bank") + "  •  ".join(clean_text(w, 80) for w in q["bank"]), ctx.size - 1, italic=True, left=0.9, before=2)
     else:                                               # photo = written answer
         lines = int(max(2, min(8, round(question_points(q)))))
         _stem(doc, n, q, ctx)
@@ -428,12 +603,14 @@ def _write_question(doc, n: int, q: Dict[str, Any], ctx: _Ctx) -> None:
 def _summary_table(doc, groups: List[Tuple[str, List[Dict[str, Any]]]], spec: Dict[str, Any], text_w: float) -> None:
     """Like the second sample paper: คำชี้แจง / ตอนที่ ... with the number of questions and the marks of each part,
     between two rules."""
-    digits, size = spec["digits"], spec["font_size"]
+    digits, size, lang = spec["digits"], spec["font_size"], spec.get("lang", "th")
     total = sum(question_points(q) for _, qs in groups for q in qs)
-    rows = [("คำชี้แจง", f"ข้อสอบแบ่งออกเป็น {num(len(groups), digits)} ตอน", "", f"คะแนนเต็ม {num(fmt_points(total), digits)} คะแนน")]
+    parts = f"This test has {len(groups)} parts" if lang == "en" else f"ข้อสอบแบ่งออกเป็น {num(len(groups), digits)} ตอน"
+    rows = [(tx(lang, "summary_head"), parts, "", full_marks_text(total, digits, lang))]
     for i, (kind, qs) in enumerate(groups, start=1):
         pts = sum(question_points(q) for q in qs)
-        rows.append((f"ตอนที่ {num(i, digits)}", KIND_NAME[kind], f"จำนวน {num(len(qs), digits)} ข้อ", f"คะแนน {num(fmt_points(pts), digits)} คะแนน"))
+        pts_cell = points_text(pts, digits, lang) if lang == "en" else f"คะแนน {num(fmt_points(pts), digits)} คะแนน"
+        rows.append((f"{tx(lang, 'part')} {num(i, digits)}", kind_name(kind, lang), count_q_text(len(qs), digits, lang), pts_cell))
     widths = [2.4, text_w - 2.4 - 3.4 - 4.4, 3.4, 4.4]
     t = doc.add_table(rows=len(rows), cols=4)
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -463,10 +640,10 @@ def _fill(p, text: str, size: float, *, left: float = 0, hanging: float = 0, bol
 
 
 # ---------------------------------------------------------------- the key
-def answer_text(q: Dict[str, Any], digits: str = "thai") -> str:
+def answer_text(q: Dict[str, Any], digits: str = "thai", lang: str = "th") -> str:
     kind = q["type"]
     if kind == "choice":
-        letters = _labels(q)
+        letters = _labels(q, lang)
         i = int(q["answer"])
         lab = letters[i] if i < len(letters) else str(i + 1)
         return f"{lab}. {clean_text(q['choices'][i], 300)}"
@@ -476,9 +653,9 @@ def answer_text(q: Dict[str, Any], digits: str = "thai") -> str:
     if kind == "text":
         return " / ".join(clean_text(a, 200) for a in (q.get("answer") or []))
     if kind == "truefalse":
-        return "   ".join(f"{num(i + 1, digits)}) {'ถูก' if it.get('answer') else 'ผิด'}" for i, it in enumerate(q["items"]))
+        return "   ".join(f"{num(i + 1, digits)}) {tx(lang, 'true') if it.get('answer') else tx(lang, 'false')}" for i, it in enumerate(q["items"]))
     if kind == "match":
-        letters = _match_letters(q)
+        letters = _match_letters(q, lang)
         out = []
         for i, it in enumerate(q["items"]):
             a = int(it.get("answer") or 0)
@@ -487,10 +664,156 @@ def answer_text(q: Dict[str, Any], digits: str = "thai") -> str:
     if kind == "cloze":
         blanks = exams.cloze_blanks(str(q.get("text") or ""))
         return "   ".join(f"({num(i + 1, digits)}) {clean_text((b or [''])[0], 120)}" for i, b in enumerate(blanks))
-    return clean_text(q.get("guide"), 1200) or "(ครูตรวจตามเกณฑ์)"
+    return clean_text(q.get("guide"), 1200) or tx(lang, "rubric")
 
 
 # ---------------------------------------------------------------- the file
+def _cell_border(cell, sz: int = 8) -> None:
+    sides = "".join(f'<w:{side} w:val="single" w:sz="{sz}" w:space="0" w:color="000000"/>' for side in ("top", "left", "bottom", "right"))
+    cell._tc.get_or_add_tcPr().insert_element_before(
+        parse_xml(f'<w:tcBorders {nsdecls("w")}>{sides}</w:tcBorders>'),
+        "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark")
+
+
+def _head_side(doc, spec: Dict[str, Any], part: str, head_lines: List[str], path: Optional[str], text_w: float, total: float) -> None:
+    """Emblem on the left, the title lines centred, a bordered score box on the right (the paper only, not the key)."""
+    size, digits, center = spec["font_size"], spec["digits"], WD_ALIGN_PARAGRAPH.CENTER
+    widths: List[Optional[float]] = ([2.9] if path else []) + [None] + ([3.6] if part == "paper" else [])
+    widths[widths.index(None)] = text_w - sum(w for w in widths if w)
+    t = doc.add_table(rows=1, cols=len(widths))
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    cells = t.rows[0].cells
+    for j, (c, w) in enumerate(zip(cells, widths)):
+        c.width = Cm(w)
+        c.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        t.columns[j].width = Cm(w)
+    k = 0
+    if path:
+        p = cells[0].paragraphs[0]
+        p.alignment = center
+        p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(0)
+        try:
+            p.add_run().add_picture(_small_logo(path), height=Cm(2.3))
+        except Exception:
+            pass
+        k = 1
+    for j, text in enumerate(head_lines):
+        p = cells[k].paragraphs[0] if j == 0 else cells[k].add_paragraph()
+        _fill(p, _flat(text), size + (2 if j == 0 else 1), bold=True)
+        p.alignment = center
+    if part == "paper":
+        box = cells[k + 1]
+        _cell_border(box)
+        first = box.paragraphs[0]
+        _fill(first, tx(spec.get("lang", "th"), "score"), size, bold=True)
+        first.alignment = center
+        gap = box.add_paragraph()
+        _fill(gap, "\u00a0", size + 6)
+        last = box.add_paragraph()
+        _fill(last, f"..........  /  {num(fmt_points(total), digits)}", size)
+        last.alignment = center
+
+
+def _student_box(doc, spec: Dict[str, Any], text_w: float, total: float) -> None:
+    """A bordered 2 x 3 table: ชื่อ-นามสกุล / ชั้น / เลขที่, then the full marks / คะแนนที่ได้ / ผู้ตรวจ with dotted lines to write on."""
+    size, digits, lang = spec["font_size"], spec["digits"], spec.get("lang", "th")
+    widths = [text_w * 0.5, text_w * 0.25, text_w * 0.25]
+    rows = [[(tx(lang, "name"), True), (tx(lang, "grade"), True), (tx(lang, "no"), True)],
+            [(full_marks_text(total, digits, lang), False), (tx(lang, "score"), True), (tx(lang, "checker"), True)]]
+    t = doc.add_table(rows=2, cols=3)
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    for i, row in enumerate(rows):
+        t.rows[i].height = Cm(1.0)
+        for j, (label, dots) in enumerate(row):
+            cell = t.rows[i].cells[j]
+            cell.width = Cm(widths[j])
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            _cell_border(cell)
+            p = cell.paragraphs[0]
+            _fill(p, label + ("\t" if dots else ""), size, bold=True)
+            if dots:
+                p.paragraph_format.tab_stops.add_tab_stop(Cm(widths[j] - 0.45), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+    for j, w in enumerate(widths):
+        t.columns[j].width = Cm(w)
+
+
+def _spread_tabs(fields: List[str], width: float) -> List[float]:
+    """Left tab stops (cm) that give every field a share of the line that follows its text length."""
+    weights = [len(f) + 3 for f in fields]
+    total, acc, out = sum(weights), 0, []
+    for w in weights[:-1]:
+        acc += w
+        out.append(width * acc / total)
+    return out
+
+
+def _field_paragraph(container, fields: List[str], size: float, width: float, *, mode: str, bold: bool, before: float = 0,
+                     after: float = 1):
+    """One header line made of several fields. mode 'ends' = left / middle / right (a line of 2 fields = left and right),
+    'spread' = every field starts where its share of the width begins."""
+    if len(fields) == 1:
+        return _para(container, fields[0], size, bold=bold, before=before, after=after, keep_next=True)
+    if mode == "ends" and len(fields) <= 3:
+        tabs = [(width, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.SPACES)]
+        if len(fields) == 3:
+            tabs.insert(0, (width / 2, WD_TAB_ALIGNMENT.CENTER, WD_TAB_LEADER.SPACES))
+    else:
+        tabs = [(pos, WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES) for pos in _spread_tabs(fields, width)]
+    return _para(container, "\t".join(fields), size, bold=bold, before=before, after=after, keep_next=True, tabs=tuple(tabs))
+
+
+def _head_banner(doc, spec: Dict[str, Any], head_lines: List[str], path: Optional[str], text_w: float) -> None:
+    """A bordered box: the emblem in a cell on the left, the lines left-aligned in the cell on the right."""
+    size, center = spec["font_size"], WD_ALIGN_PARAGRAPH.CENTER
+    widths: List[Optional[float]] = ([2.9] if path else []) + [None]
+    widths[-1] = text_w - sum(w for w in widths if w)
+    t = doc.add_table(rows=1, cols=len(widths))
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    cells = t.rows[0].cells
+    for j, (c, w) in enumerate(zip(cells, widths)):
+        c.width = Cm(w)
+        c.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        _cell_border(c)
+        t.columns[j].width = Cm(w)
+    if path:
+        p = cells[0].paragraphs[0]
+        p.alignment = center
+        p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(0)
+        try:
+            p.add_run().add_picture(_small_logo(path), height=Cm(2.4))
+        except Exception:
+            pass
+    body = cells[-1]
+    empty = body.paragraphs[0]
+    for i, text in enumerate(head_lines):
+        _field_paragraph(body, _fields(text), size + 1, widths[-1] - 0.4, mode="spread", bold=False,
+                         before=3 if i == 0 else 0, after=3 if i == len(head_lines) - 1 else 1)
+    body._tc.remove(empty._p)
+
+
+def _name_fields(doc, spec: Dict[str, Any], text_w: float) -> None:
+    """ชื่อ-สกุล / ชั้น-ห้อง / เลขที่, each with an empty bordered box to write in, on one row."""
+    size, lang = spec["font_size"], spec.get("lang", "th")
+    labels = [tx(lang, "name_short"), "", tx(lang, "class_room"), "", tx(lang, "no"), ""]
+    widths = [text_w * f for f in (0.14, 0.34, 0.14, 0.17, 0.09, 0.12)]
+    t = doc.add_table(rows=1, cols=6)
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    t.rows[0].height = Cm(0.9)
+    for j, w in enumerate(widths):
+        cell = t.rows[0].cells[j]
+        cell.width = Cm(w)
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        if labels[j]:
+            _fill(cell.paragraphs[0], labels[j], size, bold=True)
+        else:
+            _cell_border(cell)
+        t.columns[j].width = Cm(w)
+
+
 def _grouped(spec: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]]]:
     return [(k, [q for q in spec["questions"] if q["type"] == k]) for k in spec["kinds"]]
 
@@ -507,8 +830,9 @@ def build_docx(spec: Dict[str, Any], part: str = "paper", db_path: str = DB) -> 
     gap = 0.9
     col_w = (text_w - gap) / 2 if two else text_w
     ctx = _Ctx(spec, col_w)
+    lang = ctx.lang
     lines = list(spec["lines"]) + [""] * MAX_LINES
-    if not any(lines):
+    if not any(_fields(x) for x in lines):
         raise ValueError("ใส่หัวกระดาษอย่างน้อย 1 บรรทัด")
 
     doc = docx.Document()
@@ -521,48 +845,76 @@ def build_docx(spec: Dict[str, Any], part: str = "paper", db_path: str = DB) -> 
     sec.left_margin = sec.right_margin = Cm(margin_lr)
     sec.top_margin, sec.bottom_margin = Cm(1.6), Cm(1.6)
     sec.footer_distance = Cm(0.9)
-    doc.core_properties.title = lines[0] or "ข้อสอบ"
+    doc.core_properties.title = " ".join(_fields(lines[0])) or tx(lang, "default_title")
     doc.core_properties.author = ""
 
     foot = sec.footer.paragraphs[0]
     foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _run(foot, "หน้า ", 12)
+    _run(foot, tx(lang, "page"), 12)
     _field(foot, "PAGE", 12)
     _run(foot, " / ", 12)
     _field(foot, "NUMPAGES", 12)
 
     # ---- header
     center = WD_ALIGN_PARAGRAPH.CENTER
+    style = _style_of(spec.get("header_style"))
+    layout, bold = style["layout"], style.get("bold", True)
     path = logo_path(db_path) if spec["logo"] else None
-    if path:
-        p = _para(doc, "", size, align=center, after=2)
-        try:
-            p.add_run().add_picture(_small_logo(path), height=Cm(2.3))
-        except Exception:
-            pass
-    head_lines = [x for x in lines[:MAX_LINES] if x]
+    head_lines = [x for x in lines[:MAX_LINES] if _fields(x)]
     if part == "key":
-        head_lines[0] = head_lines[0] + " (เฉลย)"
-    for i, text in enumerate(head_lines):
-        _para(doc, text, size + (3 if i == 0 else 1), bold=True, align=center, after=1, keep_next=True)
+        first = _fields(head_lines[0])
+        first[0] += tx(lang, "key")
+        head_lines[0] = " | ".join(first)
     groups = _grouped(spec)
     multi = len(groups) > 1 and spec["sections"]
+    total = sum(question_points(q) for _, qs in groups for q in qs)
+
+    def student_block() -> None:
+        if part != "paper" or not spec["name_line"]:
+            return
+        if layout == "box":
+            _para(doc, "", 4, keep_next=True)
+            _student_box(doc, spec, text_w, total)
+        elif layout == "fields":
+            _para(doc, "", 4, keep_next=True)
+            _name_fields(doc, spec, text_w)
+        else:
+            # each label is followed by a tab that draws its dotted line up to the next tab stop
+            w = text_w
+            _para(doc, f"{tx(lang, 'name')}\t {tx(lang, 'room')}\t {tx(lang, 'no')}\t", size, bold=True, before=8, keep_next=True,
+                  tabs=((w * 0.62, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS), (w * 0.83, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS),
+                        (w, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)))
+
+    if layout == "side":
+        _head_side(doc, spec, part, head_lines, path, text_w, total)
+    elif layout == "banner":
+        _head_banner(doc, spec, head_lines, path, text_w)
+    else:
+        if path:
+            p = _para(doc, "", size, align=center, after=2)
+            try:
+                p.add_run().add_picture(_small_logo(path), height=Cm(1.9 if layout == "fields" else 2.3))
+            except Exception:
+                pass
+        for i, text in enumerate(head_lines):
+            if layout == "three" or (layout == "fields" and i > 0):
+                _field_paragraph(doc, _fields(text), size + 1, text_w, mode="ends", bold=bold)
+            else:
+                _para(doc, _flat(text), size + (3 if i == 0 and bold else 1), bold=bold, align=center, after=1, keep_next=True)
     if part == "paper":
-        ins = spec["instruction"] if spec["instruction"] else default_instruction(spec["kinds"], spec["digits"])
+        if layout == "fields":
+            student_block()
+        ins = spec["instruction"] if spec["instruction"] else default_instruction(spec["kinds"], spec["digits"], lang)
         if ins:
             p = _para(doc, "", size, before=6, keep_next=True)
-            _run(p, "คำสั่ง", size, bold=True, underline=True)
+            _run(p, tx(lang, "directions"), size, bold=True, underline=True)
             _run(p, ": " + ins, size)
         if multi and spec["summary"]:
             _para(doc, "", 4, keep_next=True)
             _summary_table(doc, groups, spec, text_w)
-        if spec["name_line"]:
-            # each label is followed by a tab that draws its dotted line up to the next tab stop
-            w = text_w
-            _para(doc, "ชื่อ-นามสกุล\t ห้อง\t เลขที่\t", size, bold=True, before=8, keep_next=True,
-                  tabs=((w * 0.62, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS), (w * 0.83, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS),
-                        (w, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)))
-    _para(doc, "", 6, rule=True, after=4)
+        if layout != "fields":
+            student_block()
+    _para(doc, "", 6, rule="dashed" if layout == "three" else True, after=4)
 
     body_sec = doc.add_section(WD_SECTION.CONTINUOUS) if two else sec
     if two:
@@ -576,25 +928,31 @@ def build_docx(spec: Dict[str, Any], part: str = "paper", db_path: str = DB) -> 
     for gi, (kind, qs) in enumerate(groups, start=1):
         if multi:
             pts = sum(question_points(q) for q in qs)
-            _para(doc, f"ตอนที่ {num(gi, spec['digits'])}  {KIND_NAME[kind]}  ({num(len(qs), spec['digits'])} ข้อ "
-                       f"{num(fmt_points(pts), spec['digits'])} คะแนน)", size, bold=True, before=8, keep_next=True)
+            if lang == "en":
+                stat = f"{count_q_text(len(qs), 'arabic', lang)}, {points_text(pts, 'arabic', lang)}"
+            else:
+                stat = f"{num(len(qs), spec['digits'])} ข้อ {num(fmt_points(pts), spec['digits'])} คะแนน"
+            _para(doc, f"{tx(lang, 'part')} {num(gi, spec['digits'])}  {kind_name(kind, lang)}  ({stat})", size, bold=True, before=8, keep_next=True)
             if part == "paper":
-                _para(doc, KIND_RULE[kind], size - 1, italic=True, after=1, keep_next=True)
+                _para(doc, kind_rule(kind, lang), size - 1, italic=True, after=1, keep_next=True)
         for q in qs:
             n += 1
             if part == "paper":
                 _write_question(doc, n, q, ctx)
             else:
-                _para(doc, f"{num(n, spec['digits'])}.\t{answer_text(q, spec['digits'])}", size, left=0.9, hanging=0.9, before=4,
+                _para(doc, f"{num(n, spec['digits'])}.\t{answer_text(q, spec['digits'], lang)}", size, left=0.9, hanging=0.9, before=4,
                       keep_next=bool(spec["key_explain"] and q.get("explain")))
                 if spec["key_explain"] and q.get("explain"):
-                    _para(doc, "วิธีทำ / เหตุผล: " + clean_text(q["explain"], 1500), size - 1.5, italic=True, left=0.9)
+                    _para(doc, tx(lang, "solution") + clean_text(q["explain"], 1500), size - 1.5, italic=True, left=0.9)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
 
 
 def file_name(spec: Dict[str, Any], part: str, ext: str) -> str:
-    what = {"quiz": "แบบทดสอบ", "midterm": "ข้อสอบกลางภาค", "final": "ข้อสอบปลายภาค"}.get(spec.get("target"), "ข้อสอบ")
     code = re.sub(r'[\\/:*?"<>|\r\n\t ]+', "", str(spec.get("course_code") or ""))[:20]
+    if spec.get("lang") == "en":
+        what = {"quiz": "Quiz", "midterm": "Midterm", "final": "Final"}.get(spec.get("target"), "Exam")
+        return f"{'AnswerKey_' if part == 'key' else ''}{what}_{code}_{spec.get('term')}-{spec.get('year')}.{ext}".replace("__", "_")
+    what = {"quiz": "แบบทดสอบ", "midterm": "ข้อสอบกลางภาค", "final": "ข้อสอบปลายภาค"}.get(spec.get("target"), "ข้อสอบ")
     return f"{'เฉลย' if part == 'key' else ''}{what}_{code}_{spec.get('term')}-{spec.get('year')}.{ext}".replace("__", "_")
