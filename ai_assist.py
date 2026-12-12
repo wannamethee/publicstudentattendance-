@@ -3,8 +3,9 @@
   * Gemini, the key kept on this server (gemini_api_key.txt: git-ignored, never in the nightly backup, carried by the
     Linux migration bundle like auth_secret.txt). An admin sets it on the settings page; it is never sent back.
   * Only what the teacher chooses goes to Google: the topics (เรื่อง) they tick from the topic library
-    (lesson_topics.py, with every chapter of that grade as context) or type, and the lesson content they attach
-    or type.
+    (lesson_topics.py, with every chapter of that grade as context) or type, the ตัวชี้วัด of the curriculum they tick
+    (indicator_library.py, ป.1 - ม.6, added 12 ธ.ค. 2569 so primary teachers can write by indicator), and the lesson
+    content they attach or type.
     Never student data, never the exams/quizzes already stored here.
   * Every teacher may use it for the courses they teach, a daily limit per teacher (admin sets it, default 30).
     Students, guests and the director never reach it (auth.py: not in their lists; the director cannot write).
@@ -236,6 +237,7 @@ SCHEMA_HELP = """รูปแบบ JSON ของแต่ละชนิด (�
 def build_prompt(spec: Dict[str, Any]) -> str:
     target = {"quiz": "แบบทดสอบย่อย (ตรวจอัตโนมัติ)", "midterm": "ข้อสอบกลางภาค", "final": "ข้อสอบปลายภาค"}[spec["target"]]
     topics = spec.get("topics") or []
+    has_ind = any(t.get("kind") == "indicator" for t in topics)
     scope = "\n".join(f"{i}. {t['text']}" for i, t in enumerate(topics, start=1)) or "(ครูไม่ได้เลือกเรื่อง ให้ยึดตามเนื้อหาที่ให้มา)"
     context = spec.get("topic_context") or ""
     counts = "\n".join(f"- {KINDS[k]} ({k}): {n} ข้อ" for k, n in spec["kinds"].items())
@@ -249,6 +251,13 @@ def build_prompt(spec: Dict[str, Any]) -> str:
         "กระจายข้อให้ครอบคลุมทุกเรื่องและหัวข้อย่อยที่เลือก ไม่ถามซ้ำเรื่องเดียวกัน ตัวเลือกที่ถูกในข้อปรนัยกระจายตำแหน่งกัน",
         "ห้ามใส่ชื่อจริงของบุคคล ใช้ชื่อสมมติ",
     ]
+    if has_ind:
+        rules.append("ข้อที่มีรหัส เช่น ค 1.1 ป.4/1 คือตัวชี้วัดของหลักสูตรแกนกลางการศึกษาขั้นพื้นฐาน ให้ออกข้อสอบที่วัดความรู้หรือทักษะ"
+                     "ตามข้อความของตัวชี้วัดนั้นโดยตรง ไม่กว้างหรือยากกว่าที่ตัวชี้วัดกำหนด และใส่หมายเลขข้อของตัวชี้วัดนั้นในช่อง topic")
+    grade_text = str(spec.get("scope_grade") or spec.get("level") or "")
+    if grade_text.startswith(("ประถม", "ป.", "ป ")) or re.match(r"^ป\d", grade_text):
+        rules.append("นักเรียนระดับประถมศึกษา: ใช้ประโยคสั้น ๆ คำง่าย โจทย์ไม่ยาว ตัวเลขและสถานการณ์ใกล้ตัวเด็ก "
+                     "ตัวเลือกสั้นและชัดเจน ไม่ใช้ศัพท์ยากเกินวัย")
     if context:
         rules.append("รายชื่อบทเรียนทั้งชั้นมีไว้ให้รู้บริบท: บทก่อนหน้าคือสิ่งที่นักเรียนเรียนมาแล้ว ใช้เป็นพื้นฐานของโจทย์ได้ "
                      "แต่ห้ามออกข้อสอบจากบทที่ไม่ได้เลือก และโจทย์ห้ามใช้ความรู้จากบทที่เรียนหลังเรื่องที่เลือก")
@@ -263,7 +272,7 @@ def build_prompt(spec: Dict[str, Any]) -> str:
         material = "ครูไม่ได้แนบเนื้อหา ให้ออกตามเรื่องที่เลือกและหลักสูตรของชั้นนี้"
     return f"""คุณเป็นผู้ช่วยครูไทย ออก{target} รายวิชา {spec['course_code']} {spec.get('course_name') or ''} ชั้น {spec.get('level') or '-'}
 
-เรื่องที่ต้องออกข้อสอบ (ใช้ลำดับตัวเลขนี้ในช่อง "topic"):
+{'เรื่องและตัวชี้วัด' if has_ind else 'เรื่อง'}ที่ต้องออกข้อสอบ (ใช้ลำดับตัวเลขนี้ในช่อง "topic"):
 {scope}
 {(chr(10) + context + chr(10)) if context else ''}
 จำนวนข้อที่ต้องการ:
@@ -398,7 +407,9 @@ def generate(spec: Dict[str, Any], files: List[Tuple[str, bytes]], user: Dict[st
              db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     spec: target (quiz|midterm|final), course_code, course_name, level, topics [{label, text}] and topic_context
-          (lesson_topics.resolve), kinds {kind: count}, difficulty, content_text, instructions
+          (lesson_topics.resolve; an indicator topic has kind "indicator", indicator_library.resolve), scope_grade (the
+          full grade name of the ticked indicators, e.g. "ประถมศึกษาปีที่ 4"), kinds {kind: count}, difficulty,
+          content_text, instructions
     """
     if spec.get("target") not in ("quiz", "midterm", "final"):
         raise ValueError("เลือกว่าจะออกแบบทดสอบย่อย กลางภาค หรือปลายภาค")

@@ -21,8 +21,8 @@ TOP_LEVEL_PATTERNS = ["*.py", "*.js", "package.json", "requirements.txt", "ngrok
                       "template_*.xlsx", "*.md", "LICENSE",
                       # read at runtime: the ปพ.5 glyph table and the course-import template behind /api/v1/courses/template
                       "thai_glyph_labels.json", "courses_*.xlsx", "courses_*.csv",
-                      # the AI exam helper's topic library (imported from Academic Hub, git-ignored)
-                      "lesson_topics.json"]
+                      # the AI exam helper's topic library (imported from Academic Hub, git-ignored) and its ตัวชี้วัด library (สพฐ.)
+                      "lesson_topics.json", "indicators_obec.json"]
 DIRS = ["deploy", "tests", "scratch", "uploads", "data", "outputs", "frontend/build/web", "tools/tessdata"]
 SKIP_PARTS = {"__pycache__", "node_modules", "venv", ".venv", ".dart_tool"}
 # Must be in the bundle or the server starts with a missing feature

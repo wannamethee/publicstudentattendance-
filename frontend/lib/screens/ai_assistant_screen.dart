@@ -1,6 +1,7 @@
 // ตัวช่วย AI ออกข้อสอบ: the teacher picks the job (แบบทดสอบย่อย / กลางภาค / ปลายภาค) and one of their courses, ticks the
 // chapters (เรื่อง) of the course's subject and grade from the topic library (lesson_topics.py, imported from Academic
-// Hub: the AI also gets every chapter of that grade as context), attaches or types the lesson, chooses question kinds
+// Hub: the AI also gets every chapter of that grade as context) or the ตัวชี้วัด of the curriculum (สพฐ. ป.1 - ม.6, indicator_library.py:
+// primary teachers write by indicator), attaches or types the lesson, chooses question kinds
 // and counts, and gets a draft with the key and a worked solution for each question. Nothing is saved until they send the questions they kept:
 // a quiz is made as a draft (not shown to students) tied to a column of the scores page with "คิดเป็นกี่คะแนน";
 // midterm / final questions go after the questions already in that paper. The editor opens next for the final check.
@@ -44,7 +45,15 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
   final Map<int, Set<int>> _pickedCh = {}; // chapter index -> its picked sub-topics
   bool _topicsLoading = false;
   final _extraTopics = TextEditingController();
-  List<String> _topicLabels = []; // the draft's "topic" numbers -> chapter names
+  List<String> _topicLabels = []; // the draft's "topic" numbers -> chapter names / indicator codes
+  // ตัวชี้วัด (สพฐ.) from the indicator library
+  String _pickBy = 'topics'; // topics = เรื่อง, indicators = ตัวชี้วัด
+  String? _indSubject; // the learning area's letter: ท ค ว ส พ ศ ง ต
+  String? _indGrade;
+  List<Map<String, dynamic>> _indicators = [];
+  final Set<String> _pickedInd = {}; // codes, e.g. 'ค 1.1 ป.4/1'
+  bool _indLoading = false;
+  static const _maxInd = 30; // the server takes at most this many in one request
   final _content = TextEditingController();
   final _instructions = TextEditingController();
   final List<MapEntry<String, List<int>>> _files = [];
@@ -106,6 +115,14 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
       _suggested = {};
       _openGroups.clear();
       _pickedCh.clear();
+      _indSubject = null;
+      _indGrade = null;
+      _indicators = [];
+      _pickedInd.clear();
+      // primary courses (and a school without the topic library) start on ตัวชี้วัด, the others on เรื่อง
+      _pickBy = (c != null && _indSubjects.isNotEmpty && (_libSubjects.isEmpty || '${c['class_level'] ?? ''}'.trimLeft().startsWith('ป')))
+          ? 'indicators'
+          : 'topics';
       _slot = null;
       _slotPoints.clear();
       _unitMax = List.filled(8, null);
@@ -114,6 +131,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
     final code = '${c['course_code']}';
     _title.text = 'แบบทดสอบย่อย ${c['course_name'] ?? code}';
     _loadTopics(c);
+    _loadIndicators(c);
     try {
       final l = await _api.getPp5Labels(courseCode: code, term: _term, year: _year);
       final q = await _api.listQuizzes(code, _term, _year);
@@ -175,6 +193,59 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
     _loadTopics(_course!, subject: sid, grade: grades.contains(level) ? level : (grades.isEmpty ? '' : grades.first));
   }
 
+  List<Map<String, dynamic>> get _indSubjects => ((_status?['indicator_library'] as Map?)?['subjects'] as List? ?? [])
+      .map((e) => Map<String, dynamic>.from(e as Map))
+      .toList();
+
+  List<String> _indGradesOf(String? letter) =>
+      (_indSubjects.firstWhere((s) => s['letter'] == letter, orElse: () => <String, dynamic>{})['grades'] as List? ?? []).map((e) => '$e').toList();
+
+  /// The library grade for a course level: ป.4 -> ป.4; ม.4 / ม.5 / ม.6 -> ม.4-6 when the area has one list for the upper secondary.
+  String _indGradeFor(String letter, String level) {
+    final grades = _indGradesOf(letter);
+    final m = RegExp(r'^\s*(ป|ม)\.?\s*(\d)').firstMatch(level);
+    if (m != null) {
+      final key = '${m.group(1)}.${m.group(2)}';
+      if (grades.contains(key)) return key;
+      if (grades.contains('ม.4-6') && m.group(1) == 'ม' && '456'.contains(m.group(2)!)) return 'ม.4-6';
+    }
+    return grades.isEmpty ? '' : grades.first;
+  }
+
+  /// ตัวชี้วัด of [subject] / [grade]; with neither, the server guesses them from the course.
+  Future<void> _loadIndicators(Map<String, dynamic> c, {String? subject, String? grade}) async {
+    if (_indSubjects.isEmpty) return;
+    setState(() => _indLoading = true);
+    try {
+      final d = await _api.getAiIndicators(courseCode: '${c['course_code']}', term: _term, year: _year, subject: subject, grade: grade);
+      if (!mounted || _course != c) return;
+      setState(() {
+        _indSubject = '${d['subject'] ?? ''}'.isEmpty ? null : '${d['subject']}';
+        _indGrade = '${d['grade'] ?? ''}'.isEmpty ? null : '${d['grade']}';
+        _indicators = (d['indicators'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        _pickedInd.clear();
+      });
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''), error: true);
+    } finally {
+      if (mounted) setState(() => _indLoading = false);
+    }
+  }
+
+  void _changeIndSubject(String? letter) {
+    if (letter == null || _course == null) return;
+    _loadIndicators(_course!, subject: letter, grade: _indGradeFor(letter, '${_course!['class_level'] ?? ''}'));
+  }
+
+  List<String> get _indStds {
+    final out = <String>[];
+    for (final r in _indicators) {
+      final s = '${r['std'] ?? ''}';
+      if (!out.contains(s)) out.add(s);
+    }
+    return out;
+  }
+
   Set<int> _allSubTopics(int i) => {for (var k = 0; k < ((_chapters[i]['topics'] as List?)?.length ?? 0); k++) k};
 
   Future<void> _addFiles() async {
@@ -212,8 +283,8 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
           'topics': [for (final k in (_pickedCh[i]!.toList()..sort())) (_chapters[i]['topics'] as List)[k]],
         },
     ];
-    if (chapters.isEmpty && _extraTopics.text.trim().isEmpty && _content.text.trim().isEmpty && _files.isEmpty) {
-      return _snack('เลือกเรื่องที่จะออกข้อสอบ หรือแนบ/พิมพ์เนื้อหาบทเรียนอย่างน้อย 1 อย่าง', error: true);
+    if (chapters.isEmpty && _pickedInd.isEmpty && _extraTopics.text.trim().isEmpty && _content.text.trim().isEmpty && _files.isEmpty) {
+      return _snack('เลือกเรื่องหรือตัวชี้วัดที่จะออกข้อสอบ หรือแนบ/พิมพ์เนื้อหาบทเรียนอย่างน้อย 1 อย่าง', error: true);
     }
     setState(() {
       _busy = true;
@@ -226,6 +297,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         'term': _term,
         'year': _year,
         'topics': {'subject': _subject ?? '', 'grade': _grade ?? '', 'chapters': chapters},
+        'indicators': {'subject': _indSubject ?? '', 'grade': _indGrade ?? '', 'codes': _pickedInd.toList()},
         'extra_topics': _extraTopics.text,
         'kinds': kinds,
         'difficulty': _difficulty,
@@ -346,12 +418,12 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                 _banner(Icons.key_off_rounded, Colors.orange,
                     'ผู้ดูแลระบบยังไม่ได้ใส่กุญแจ AI (Gemini API key) — ตั้งได้ที่ หน้าตั้งค่า > ตัวช่วย AI'),
               _banner(Icons.shield_outlined, Colors.indigo,
-                  'ส่งไป Google เฉพาะเรื่องที่เลือก รายชื่อบทเรียนของชั้นนั้น และเนื้อหาที่ครูให้ ไม่ส่งชื่อหรือข้อมูลนักเรียน และไม่ส่งข้อสอบที่เก็บในระบบ • '
+                  'ส่งไป Google เฉพาะเรื่องหรือตัวชี้วัดที่เลือก รายชื่อบทเรียนของชั้นนั้น และเนื้อหาที่ครูให้ ไม่ส่งชื่อหรือข้อมูลนักเรียน และไม่ส่งข้อสอบที่เก็บในระบบ • '
                   'AI แค่ร่าง ครูต้องตรวจโจทย์ เฉลย และวิธีทำทุกข้อก่อนใช้'),
               _step(1, 'จะให้ช่วยออกอะไร', _targetPicker()),
               _step(2, 'รายวิชา', _coursePicker()),
               if (_course != null) ...[
-                _step(3, 'เรื่องที่จะออกข้อสอบ', _topicPicker()),
+                _step(3, 'เรื่องหรือตัวชี้วัดที่จะออกข้อสอบ', _scopePicker()),
                 _step(4, 'เนื้อหาที่เรียน', _contentInput()),
                 _step(5, 'ชนิดข้อสอบและจำนวนข้อ', _kindPicker()),
                 const SizedBox(height: 4),
@@ -493,19 +565,156 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
     );
   }
 
-  Widget _topicPicker() {
-    final subjects = _libSubjects;
-    final extra = TextField(
-      controller: _extraTopics,
-      minLines: 1,
-      maxLines: 4,
-      decoration: InputDecoration(
-        border: const OutlineInputBorder(),
-        isDense: true,
-        labelText: subjects.isEmpty ? 'เรื่องที่จะออกข้อสอบ (บรรทัดละ 1 เรื่อง)' : 'เรื่อง / หัวข้อเพิ่มเติมที่ไม่มีในรายการ (บรรทัดละ 1 เรื่อง)',
-        hintText: 'เช่น การแก้โจทย์ปัญหาร้อยละ',
+  /// Step 3: เรื่อง (lesson_topics.py) or ตัวชี้วัด (indicator_library.py); the two picks are kept apart and both go to the AI.
+  Widget _scopePicker() {
+    final both = _indSubjects.isNotEmpty;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (both) ...[
+        Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          ChoiceChip(
+              key: const ValueKey('pick-by-topics'),
+              label: Text('เลือกจากเรื่อง (บทเรียน)${_pickedCh.isEmpty ? '' : ' • ${_pickedCh.length}'}'),
+              selected: _pickBy == 'topics',
+              onSelected: (_) => setState(() => _pickBy = 'topics')),
+          ChoiceChip(
+              key: const ValueKey('pick-by-indicators'),
+              label: Text('เลือกจากตัวชี้วัด${_pickedInd.isEmpty ? '' : ' • ${_pickedInd.length}'}'),
+              selected: _pickBy == 'indicators',
+              onSelected: (_) => setState(() => _pickBy = 'indicators')),
+        ]),
+        const SizedBox(height: 10),
+      ],
+      if (both && _pickBy == 'indicators') _indicatorPicker() else _topicPicker(),
+    ]);
+  }
+
+  Widget _extraField(bool hasLibrary) => TextField(
+        controller: _extraTopics,
+        minLines: 1,
+        maxLines: 4,
+        decoration: InputDecoration(
+          border: const OutlineInputBorder(),
+          isDense: true,
+          labelText: !hasLibrary ? 'เรื่องที่จะออกข้อสอบ (บรรทัดละ 1 เรื่อง)' : 'เรื่อง / หัวข้อเพิ่มเติมที่ไม่มีในรายการ (บรรทัดละ 1 เรื่อง)',
+          hintText: 'เช่น การแก้โจทย์ปัญหาร้อยละ',
+        ),
+      );
+
+  Widget _indicatorPicker() {
+    final grades = _indGradesOf(_indSubject);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        SizedBox(
+          width: 330,
+          child: DropdownButtonFormField<String>(
+            key: ValueKey('ind-subject-$_indSubject'),
+            initialValue: _indSubject,
+            isExpanded: true,
+            decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true, labelText: 'กลุ่มสาระ / วิชา (ตัวชี้วัด สพฐ.)'),
+            items: [
+              for (final s in _indSubjects) DropdownMenuItem(value: '${s['letter']}', child: Text('${s['letter']}  ${s['name']}', overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: _indLoading ? null : _changeIndSubject,
+          ),
+        ),
+        SizedBox(
+          width: 150,
+          child: DropdownButtonFormField<String>(
+            key: ValueKey('ind-grade-$_indSubject-$_indGrade'),
+            initialValue: grades.contains(_indGrade) ? _indGrade : null,
+            isExpanded: true,
+            decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true, labelText: 'ชั้น'),
+            items: [for (final g in grades) DropdownMenuItem(value: g, child: Text(g))],
+            onChanged: _indLoading || _indSubject == null ? null : (g) => _loadIndicators(_course!, subject: _indSubject, grade: g ?? ''),
+          ),
+        ),
+        if (_indLoading) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+        if (_pickedInd.isNotEmpty) Text('เลือกแล้ว ${_pickedInd.length} จาก $_maxInd', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+      ]),
+      const SizedBox(height: 6),
+      Text(
+        _indicators.isNotEmpty
+            ? 'ติ๊กตัวชี้วัดที่จะออกข้อสอบ • AI จะออกข้อให้วัดตามตัวชี้วัดที่เลือกโดยตรง (ตัวชี้วัดของหลักสูตรแกนกลาง สพฐ. อ่านจากไฟล์ PDF อาจมีช่องไฟตกหล่นเล็กน้อย)'
+            : _indSubject == null
+                ? 'เลือกกลุ่มสาระและชั้น'
+                : 'ไม่มีตัวชี้วัดของกลุ่มสาระนี้ในชั้นที่เลือก',
+        style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+      ),
+      for (final std in _indStds) _indGroup(std),
+      const SizedBox(height: 10),
+      _extraField(true),
+    ]);
+  }
+
+  Widget _indGroup(String std) {
+    final rows = [for (final r in _indicators) if ('${r['std'] ?? ''}' == std) r];
+    final picked = rows.where((r) => _pickedInd.contains('${r['code']}')).length;
+    final all = rows.isNotEmpty && picked == rows.length;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 2),
+        child: Row(children: [
+          Expanded(
+            child: Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(std.isEmpty ? 'ตัวชี้วัด' : 'มาตรฐาน $std', style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.purpleDark)),
+              Text('${rows.length} ตัวชี้วัด${picked > 0 ? ' • เลือก $picked' : ''}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+            ]),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              for (final r in rows) {
+                final code = '${r['code']}';
+                if (all) {
+                  _pickedInd.remove(code);
+                } else if (_pickedInd.length < _maxInd) {
+                  _pickedInd.add(code);
+                }
+              }
+            }),
+            child: Text(all ? 'ไม่เลือกทั้งหมด' : 'เลือกทั้งหมด'),
+          ),
+        ]),
+      ),
+      for (final r in rows) _indicatorTile(r),
+    ]);
+  }
+
+  Widget _indicatorTile(Map<String, dynamic> r) {
+    final code = '${r['code']}';
+    final std = '${r['std'] ?? ''}';
+    final shortCode = std.isNotEmpty && code.startsWith('$std ') ? code.substring(std.length + 1) : code;
+    final sel = _pickedInd.contains(code);
+    // r['kind'] (ระหว่างทาง / ปลายทาง) is not shown: the PDF reading of it is not reliable (some ป.4 lines come out as ปลายทาง)
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: sel ? AppColors.gold : AppColors.borderSubtle),
+        color: sel ? AppColors.goldContainer : null,
+      ),
+      child: CheckboxListTile(
+        key: ValueKey('ind-$code'),
+        dense: true,
+        controlAffinity: ListTileControlAffinity.leading,
+        value: sel,
+        title: Text.rich(TextSpan(children: [
+          TextSpan(text: '$shortCode  ', style: const TextStyle(fontWeight: FontWeight.w700)),
+          TextSpan(text: '${r['text']}'),
+        ])),
+        onChanged: (v) {
+          if (v == true && _pickedInd.length >= _maxInd) {
+            _snack('เลือกตัวชี้วัดได้ไม่เกิน $_maxInd ข้อต่อครั้ง', error: true);
+            return;
+          }
+          setState(() => v == true ? _pickedInd.add(code) : _pickedInd.remove(code));
+        },
       ),
     );
+  }
+
+  Widget _topicPicker() {
+    final subjects = _libSubjects;
+    final extra = _extraField(subjects.isNotEmpty);
     if (subjects.isEmpty) {
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text('ยังไม่มีคลังเรื่องในเครื่องนี้ — พิมพ์เรื่องที่จะออกข้อสอบได้เลย', style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),

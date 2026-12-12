@@ -2304,6 +2304,18 @@ class ApiService {
     return Map<String, dynamic>.from(r['data']);
   }
 
+  /// ตัวชี้วัด (สพฐ. ป.1 - ม.6) of one learning area ([subject] = its letter) and grade; with neither, the server guesses them from the course.
+  Future<Map<String, dynamic>> getAiIndicators({required String courseCode, required String term, required String year, String? subject, String? grade}) async {
+    final r = await _examRequest('GET', '/api/v1/ai/indicators', query: {
+      'course_code': courseCode,
+      'term': term,
+      'year': year,
+      if (subject != null) 'subject': subject,
+      if (grade != null) 'grade': grade,
+    });
+    return Map<String, dynamic>.from(r['data']);
+  }
+
   /// ผู้ดูแลระบบ: the key is sent once and never comes back (only its last 4 characters)
   Future<Map<String, dynamic>> saveAiSettings({String? apiKey, String? model, int? dailyLimit, bool clearKey = false}) async {
     final r = await _examRequest('POST', '/api/v1/ai/settings', body: {

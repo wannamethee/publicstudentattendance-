@@ -29,6 +29,7 @@ import app_credits
 import ai_assist
 import sign_sheet
 import exam_paper
+import indicator_library
 import lesson_topics
 from urllib.parse import quote
 # CRITICAL WDAC WORKAROUND for pdfplumber parsing on Windows
@@ -5750,14 +5751,15 @@ def save_quiz_api(payload: SaveQuizRequest, request: Request):
 # ================================================================ ตัวช่วย AI ออกข้อสอบ (ai_assist.py)
 
 def _ai_status(user: Dict[str, Any]) -> Dict[str, Any]:
-    return {**ai_assist.status(user), "topic_library": lesson_topics.catalog()}
+    return {**ai_assist.status(user), "topic_library": lesson_topics.catalog(), "indicator_library": indicator_library.catalog()}
 
 
 @app.get("/api/v1/ai/status")
 def ai_status_api(request: Request):
     """
     Is the AI set up, today's uses left for this teacher; an admin also gets the last 4 characters of the key.
-    topic_library = the subjects and grades of the topic library (lesson_topics.py) for the page's pickers.
+    topic_library = the subjects and grades of the topic library (lesson_topics.py) for the page's pickers;
+    indicator_library = the learning areas and grades of the ตัวชี้วัด library (indicator_library.py).
     """
     return {"status": "success", "data": _ai_status(current_user(request))}
 
@@ -5813,13 +5815,37 @@ def ai_topics_api(request: Request, course_code: str = "", term: str = "", year:
         "suggested_groups": lesson_topics.suggest_groups(subject, grade, course_code, name, term) if c else []}}
 
 
+@app.get("/api/v1/ai/indicators")
+def ai_indicators_api(request: Request, course_code: str = "", term: str = "", year: str = "", subject: str = "", grade: str = ""):
+    """
+    ตัวชี้วัด (สพฐ., ป.1 - ม.6) of one learning area (subject = its letter: ท ค ว ส พ ศ ง ต) and grade from
+    indicator_library.py. With only a course, the area and grade are guessed from the course code, name and level
+    (empty = no idea: the page asks the teacher to pick).
+    """
+    user = current_user(request)
+    if user.get("role") not in ("teacher", "admin"):
+        raise HTTPException(status_code=403, detail="ตัวช่วย AI สำหรับครูผู้สอน")
+    c = None
+    if course_code:
+        with get_connection("school_archive.db") as conn:
+            c = conn.execute("SELECT course_name, class_level FROM courses WHERE course_code = ? AND term = ? AND year = ?;",
+                             (course_code, term, year)).fetchone()
+    name, level = ((c["course_name"] or "", c["class_level"] or "") if c else ("", ""))
+    if not subject:
+        g = indicator_library.guess(course_code, name, level)
+        subject, grade = g["subject"], grade or g["grade"]
+    return {"status": "success", "data": {"subject": subject, "grade": grade, "indicators": indicator_library.indicators(subject, grade)}}
+
+
 @app.post("/api/v1/ai/generate")
 def ai_generate_api(request: Request, spec: str = Form(...), files: List[UploadFile] = File(default=[])):
     """
     The course teacher (or an admin) asks for a draft: spec = JSON {target, course_code, term, year,
     topics: {subject, grade, chapters: [{name, topics: [sub-topic, ...]}]}, extra_topics (typed, one per line),
+    indicators: {subject (letter), grade, codes: [ตัวชี้วัด code, ...]},
     kinds: {kind: count}, difficulty, content_text, instructions} + lesson files. Chapters are checked against the
-    topic library, which also adds every chapter of that grade as context. Only these go to Google; the answer is
+    topic library, which also adds every chapter of that grade as context; ticked ตัวชี้วัด are checked against
+    indicator_library.py and go first in the list of topics. Only these go to Google; the answer is
     checked like typed questions and nothing is saved here.
     """
     user = current_user(request)
@@ -5840,8 +5866,13 @@ def ai_generate_api(request: Request, spec: str = Form(...), files: List[UploadF
     tp = s.get("topics") if isinstance(s.get("topics"), dict) else {}
     scope = lesson_topics.resolve(str(tp.get("subject") or ""), str(tp.get("grade") or ""), tp.get("chapters"),
                                   str(s.get("extra_topics") or "")[:4000])
+    ind = s.get("indicators") if isinstance(s.get("indicators"), dict) else {}
+    iscope = indicator_library.resolve(str(ind.get("subject") or ""), str(ind.get("grade") or ""), ind.get("codes"))
     clean = {"target": s.get("target"), "course_code": code, "course_name": (c["course_name"] if c else "") or "",
-             "level": (c["class_level"] if c else "") or "", "topics": scope["topics"], "topic_context": scope["context"],
+             "level": (c["class_level"] if c else "") or "", "topics": iscope["topics"] + scope["topics"],
+             # ticked ตัวชี้วัด and no ticked chapter: the grade's chapter list would only say "stay inside the picked chapters"
+             "topic_context": "" if (iscope["topics"] and not tp.get("chapters")) else scope["context"],
+             "scope_grade": iscope["grade_full"],
              "kinds": s.get("kinds") or {},
              "difficulty": str(s.get("difficulty") or "mixed"), "content_text": str(s.get("content_text") or "")[:ai_assist.MAX_TEXT_CHARS],
              "instructions": str(s.get("instructions") or "").strip()[:1000]}
