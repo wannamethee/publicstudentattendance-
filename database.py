@@ -11,7 +11,7 @@ import json
 import pgcompat as sqlite3
 import io
 import csv
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Set, Tuple
 from pathlib import Path
 from datetime import date, datetime, timedelta
 import threading
@@ -311,6 +311,23 @@ def _init_db_uncached(db_path: str = DB_DEFAULT_PATH) -> None:
 
     CREATE INDEX IF NOT EXISTS idx_daily_att_date_class 
     ON daily_attendance(attendance_date, class_level);
+
+    -- โดดเรียน: the student came to school (daily status present / late) but skipped these courses that day
+    CREATE TABLE IF NOT EXISTS daily_class_skips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attendance_date TEXT NOT NULL,
+        term TEXT NOT NULL,
+        year TEXT NOT NULL,
+        class_level TEXT NOT NULL,
+        student_id TEXT NOT NULL,
+        course_code TEXT NOT NULL,
+        created_by TEXT DEFAULT '',
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(attendance_date, student_id, course_code)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_daily_skips_student
+    ON daily_class_skips(student_id, attendance_date);
 
     CREATE INDEX IF NOT EXISTS idx_daily_att_student 
     ON daily_attendance(student_id, attendance_date);
@@ -2067,6 +2084,8 @@ def save_daily_attendance_batch(
                 """,
                 (date_str, str(term).strip(), str(year).strip(), class_level, sid, status, note)
             )
+            if status not in ("present", "late"):
+                cursor.execute("DELETE FROM daily_class_skips WHERE attendance_date = ? AND student_id = ?;", (date_str, sid))
             count += 1
         conn.commit()
     if saved_ids:
@@ -2192,7 +2211,145 @@ def get_daily_attendance_records_map(
             )
             for r in cursor.fetchall():
                 result[r["student_id"]][r["attendance_date"]] = (r["status"], r["note"])
+        # โดดเรียน: the courses skipped on a day the student came (3rd item of the tuple; auto_status_list uses it per course)
+        for sid, d, codes in _skip_rows(cursor, student_ids, lo, hi):
+            rec = result.get(sid, {}).get(d)
+            if rec is not None:
+                result[sid][d] = (rec[0], rec[1], frozenset(codes))
     return result
+
+
+def _skip_rows(cursor, student_ids: List[str], lo: str, hi: str) -> List[Tuple[str, str, Set[str]]]:
+    """[(student_id, date, {course codes skipped})] between lo and hi (both included)."""
+    out: Dict[Tuple[str, str], Set[str]] = {}
+    try:
+        for i in range(0, len(student_ids), 500):
+            chunk = student_ids[i:i + 500]
+            cursor.execute(
+                f"""
+                SELECT student_id, attendance_date, course_code FROM daily_class_skips
+                WHERE attendance_date BETWEEN ? AND ? AND student_id IN ({",".join("?" * len(chunk))});
+                """,
+                [lo, hi] + chunk
+            )
+            for r in cursor.fetchall():
+                out.setdefault((r["student_id"], r["attendance_date"]), set()).add(r["course_code"])
+    except Exception:
+        return []                  # a database made before the table existed
+    return [(k[0], k[1], v) for k, v in out.items()]
+
+
+def get_day_courses_for_student(term: str, year: str, class_level: str, student_id: str, date_str: str,
+                                db_path: str = DB_DEFAULT_PATH) -> Dict[str, Any]:
+    """
+    โดดเรียน dialog: the courses this student has on that day (class timetable, the student's own course where two
+    groups share a period), in period order, with the periods of each. counts = the course has the student in its
+    ปพ.5 (only those can be marked skipped). Also the day's status and the courses already marked skipped.
+    """
+    from timetable_manager import get_class_schedule_for_day, _slot_for_student
+    init_db(db_path)
+    t, y, cl, sid = str(term).strip(), str(year).strip(), str(class_level).strip(), str(student_id).strip()
+    d = str(date_str).strip()[:10]
+    try:
+        dow = datetime.strptime(d, "%Y-%m-%d").weekday() + 1
+    except ValueError:
+        raise ValueError("วันที่ไม่ถูกต้อง")
+    courses: Dict[str, Dict[str, Any]] = {}
+    if dow <= 5:
+        sched = get_class_schedule_for_day(t, y, cl, dow, db_path)
+        with get_connection(db_path) as conn:
+            cur = conn.cursor()
+            for p in sorted(sched):
+                slot = _slot_for_student(cur, sched[p], sid, t, y)
+                if not slot:
+                    continue
+                for code in [x.strip() for x in str(slot.get("course_code") or "").split(",") if x.strip()]:
+                    c = courses.get(code)
+                    if c is None:
+                        enrolled = cur.execute(
+                            "SELECT 1 FROM grades_history WHERE course_code = ? AND student_id = ? AND term = ? AND year = ?;",
+                            (code, sid, t, y)).fetchone() is not None
+                        c = courses[code] = {"course_code": code, "course_name": slot.get("course_name") or "",
+                                             "teacher_name": slot.get("teacher_name") or "", "periods": [], "counts": enrolled}
+                    if p not in c["periods"]:
+                        c["periods"].append(p)
+    with get_connection(db_path) as conn:
+        cur = conn.cursor()
+        row = cur.execute("SELECT status FROM daily_attendance WHERE attendance_date = ? AND student_id = ?;", (d, sid)).fetchone()
+        skipped = sorted(next((codes for s, dd, codes in _skip_rows(cur, [sid], d, d)), set()))
+    return {"date": d, "day_of_week": dow, "student_id": sid, "status": row["status"] if row else "",
+            "courses": list(courses.values()), "skipped": skipped}
+
+
+def save_daily_skips(term: str, year: str, class_level: str, student_id: str, date_str: str, course_codes: List[str],
+                     by: str = "", db_path: str = DB_DEFAULT_PATH) -> Dict[str, Any]:
+    """
+    โดดเรียน: replace the courses this student skipped that day. With at least one course the day becomes มา (a late
+    arrival stays สาย); an empty list only clears the skips. Then the student's courses are recounted (ปพ.5 refresh).
+    Raises ValueError (Thai) for a future day, a day outside the semester, a holiday or activity day, or a locked student.
+    """
+    init_db(db_path)
+    t, y, cl, sid = str(term).strip(), str(year).strip(), str(class_level).strip(), str(student_id).strip()
+    d = str(date_str).strip()[:10]
+    if d > attendance_rules.today_iso():
+        raise ValueError("ยังไม่ถึงวันนั้น บันทึกโดดเรียนล่วงหน้าไม่ได้")
+    dates_100 = compute_100_dates(get_semester_start_date(t, y, db_path=db_path), t, y)
+    if d not in dates_100:
+        raise ValueError("วันที่นี้ไม่อยู่ในภาคเรียน")
+    idx = dates_100.index(d)
+    with get_connection(db_path) as conn:
+        cur = conn.cursor()
+        cfg = cur.execute("SELECT holidays_json, locked_json FROM daily_attendance_config WHERE term = ? AND year = ? AND class_level = ?;",
+                          (t, y, cl)).fetchone()
+        st = cur.execute("SELECT COALESCE(is_locked, 0) AS is_locked FROM class_students WHERE term = ? AND year = ? AND class_level = ? AND student_id = ?;",
+                         (t, y, cl, sid)).fetchone()
+    try:
+        holidays = set(json.loads((cfg["holidays_json"] if cfg else None) or "[]"))
+        activity = set(json.loads((cfg["locked_json"] if cfg else None) or "[]"))
+    except Exception:
+        holidays, activity = set(), set()
+    if idx in holidays:
+        raise ValueError("วันนี้เป็นวันหยุด")
+    if idx in activity:
+        raise ValueError("วันนี้เป็นวันกิจกรรม นับมาเรียนทุกวิชาอยู่แล้ว")
+    if not st:
+        raise ValueError("ไม่พบนักเรียนในชั้นนี้")
+    if st["is_locked"]:
+        raise ValueError("นักเรียนคนนี้ไม่ต้องเช็คเวลาเรียน")
+    day = get_day_courses_for_student(t, y, cl, sid, d, db_path=db_path)
+    allowed = {c["course_code"] for c in day["courses"] if c["counts"]}
+    want = sorted({str(c).strip() for c in (course_codes or []) if str(c).strip()})
+    unknown = [c for c in want if c not in allowed]
+    if unknown:
+        raise ValueError("วิชานี้ไม่ได้เรียนในวันนั้น หรือนักเรียนไม่ได้ลงทะเบียน: " + ", ".join(unknown))
+    status = day["status"]
+    with get_connection(db_path) as conn:
+        cur = conn.cursor()
+        if want and status not in ("present", "late"):
+            status = "present"
+            cur.execute(
+                """
+                INSERT INTO daily_attendance (attendance_date, term, year, class_level, student_id, status, note, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'present', NULL, CURRENT_TIMESTAMP)
+                ON CONFLICT(attendance_date, student_id) DO UPDATE SET
+                    status = 'present', note = NULL, term = excluded.term, year = excluded.year,
+                    class_level = excluded.class_level, updated_at = CURRENT_TIMESTAMP;
+                """,
+                (d, t, y, cl, sid)
+            )
+        cur.execute("DELETE FROM daily_class_skips WHERE attendance_date = ? AND student_id = ?;", (d, sid))
+        for code in want:
+            cur.execute(
+                "INSERT INTO daily_class_skips (attendance_date, term, year, class_level, student_id, course_code, created_by, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);",
+                (d, t, y, cl, sid, code, str(by or ""))
+            )
+        conn.commit()
+    try:
+        sync_daily_attendance_to_courses(t, y, cl, student_ids=[sid], db_path=db_path)
+    except Exception as _e_sync:
+        print(f"[WARN] Error syncing daily attendance to courses: {_e_sync}")
+    return {"date": d, "student_id": sid, "status": status, "skipped": want, "slot": idx}
 
 
 def get_class_students(term: str, year: str, class_level: str, room: Optional[str] = None, db_path: str = DB_DEFAULT_PATH) -> List[Dict[str, Any]]:
@@ -3878,7 +4035,8 @@ def sync_daily_attendance_to_courses(
                 except Exception:
                     stored_att = {}
                 auto = attendance_rules.auto_status_list(
-                    daily_map.get(sid, {}), ctx["dates"], ctx["hours"], ctx["activity"], ctx["period_numbers"], ctx["elapsed"]
+                    daily_map.get(sid, {}), ctx["dates"], ctx["hours"], ctx["activity"], ctx["period_numbers"], ctx["elapsed"],
+                    course_code=code
                 )
                 status_list, manual = attendance_rules.resolve_status_list(stored_att, auto, has_daily=True)
                 summary = attendance_rules.summarize(status_list, ctx["hours"], ctx["activity"], ctx["elapsed"])
@@ -4364,6 +4522,14 @@ def get_daily_attendance_grid(
 
     # Map daily attendance records
     att_map = get_daily_attendance_dates_map(student_ids, dates_100, db_path=db_path)
+    # โดดเรียน: {student_id: {slot index: [course codes]}} for days the student came (present / late)
+    skip_by_student: Dict[str, Dict[str, List[str]]] = {}
+    if student_ids:
+        slot_of = {dt: i for i, dt in enumerate(dates_100)}
+        with get_connection(db_path) as conn:
+            for _sid, _d, _codes in _skip_rows(conn.cursor(), student_ids, min(dates_100), max(dates_100)):
+                if _d in slot_of and att_map.get(_sid, {}).get(_d) in ("present", "late"):
+                    skip_by_student.setdefault(_sid, {})[str(slot_of[_d])] = sorted(_codes)
 
     holiday_set = set(holidays)
     locked_set = set(locked_counted)
@@ -4430,7 +4596,8 @@ def get_daily_attendance_grid(
             "absent_count": a_cnt,
             "leave_count": l_cnt,
             "late_count": lt_cnt,
-            "percentage": pct
+            "percentage": pct,
+            "skips": skip_by_student.get(sid, {})
         })
 
     return {
@@ -4508,6 +4675,10 @@ def save_daily_attendance_grid(
                 "DELETE FROM daily_attendance WHERE student_id = ? AND term = ? AND year = ? AND attendance_date > ?;",
                 (sid, t, y, today_iso)
             )
+            cursor.execute(
+                "DELETE FROM daily_class_skips WHERE student_id = ? AND term = ? AND year = ? AND attendance_date > ?;",
+                (sid, t, y, today_iso)
+            )
             s_list = s.get("status_list", [])
             for slot_idx, dt in enumerate(dates_100):
                 if slot_idx in holiday_set or dt > today_iso:
@@ -4546,6 +4717,11 @@ def save_daily_attendance_grid(
                 batch_attendance_rows
             )
             upsert_count = len(batch_attendance_rows)
+            # โดดเรียน only exists on a day the student came: a day turned into ขาด / ลา loses its skipped courses
+            cursor.executemany(
+                "DELETE FROM daily_class_skips WHERE attendance_date = ? AND student_id = ?;",
+                [(row[0], row[4]) for row in batch_attendance_rows if row[5] not in ("present", "late")]
+            )
 
         conn.commit()
 

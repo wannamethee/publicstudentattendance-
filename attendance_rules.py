@@ -176,10 +176,12 @@ def auto_status_list(
     activity_days: Iterable[int] = (),
     period_numbers: Optional[Sequence[Sequence[int]]] = None,
     elapsed_slots: int = SLOTS,
+    course_code: Optional[str] = None,
 ) -> List[str]:
     """
     Status list derived purely from the daily attendance table, up to today (elapsed_slots).
-    daily_by_date maps ISO date -> status string or (status, note) tuple.
+    daily_by_date maps ISO date -> status string or (status, note) or (status, note, skipped course codes) tuple.
+    โดดเรียน: a day the student came to school but skipped THIS course (course_code in the skipped codes) is blank = ขาด.
     """
     act = set(activity_days)
     out = [""] * SLOTS
@@ -190,12 +192,17 @@ def auto_status_list(
             out[i] = PRESENT_MARK
             continue
         rec = daily_by_date.get(dates[i]) if i < len(dates) else None
+        skipped: Any = ()
         if isinstance(rec, (tuple, list)):
             status, note = (rec[0], rec[1] if len(rec) > 1 else None)
+            skipped = rec[2] if len(rec) > 2 and rec[2] else ()
         else:
             status, note = rec, None
         nums = period_numbers[i % DAYS] if period_numbers else []
-        out[i] = mark_from_daily(status, arrived_period_from_note(note), nums)
+        mark = mark_from_daily(status, arrived_period_from_note(note), nums)
+        if course_code and mark in PRESENT_MARKS and course_code in skipped:
+            mark = ""
+        out[i] = mark
     return out
 
 

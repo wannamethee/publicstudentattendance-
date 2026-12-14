@@ -150,7 +150,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   final Set<int> _dailyLockedCountedSlots = {};
 
-  String _dailyCurrentMode = 'present'; // 'present', 'leave', 'late', 'absent'
+  String _dailyCurrentMode = 'present'; // 'present', 'leave', 'late', 'skip' (โดดเรียน), 'absent'
 
   int _dailySelectedWeekRange = 1; // 1=กลางภาค (สัปดาห์ 1-10), 2=หลังกลางภาค (สัปดาห์ 11-20), 0=ทั้งหมด (1-20)
 
@@ -624,6 +624,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           'late_count': (s['late_count'] as num?)?.toInt() ?? 0,
           'percentage': (s['percentage'] as num?)?.toDouble() ?? 100.0,
           'status_list': statusList,
+          // โดดเรียน: {slot index: [course codes]} on days the student came
+          'skips': Map<String, dynamic>.from((s['skips'] as Map?) ?? const {}),
         };
         _recalculateDailyStudent(stMap);
         return stMap;
@@ -878,6 +880,10 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       _openSmartLatePeriodDialog(st, slotIdx);
       return;
     }
+    if (_dailyCurrentMode == 'skip') {
+      _openSkipDialog(st, slotIdx);
+      return;
+    }
 
     String nextVal;
     if (_dailyCurrentMode == 'present') {
@@ -890,10 +896,218 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     setState(() {
       list[slotIdx] = nextVal;
+      // โดดเรียน exists only on a day the student came (the server drops it too when the day is saved as ขาด / ลา)
+      if (nextVal != '/' && nextVal != 'ส') (st['skips'] as Map?)?.remove('$slotIdx');
       _recalculateDailyStudent(st);
       _recalcDailyAllPresentState();
     });
     _triggerDebouncedSave();
+  }
+
+  String _dailyDateOfSlot(int slotIdx) {
+    final weekIdx = slotIdx ~/ 5, dayIdx = slotIdx % 5;
+    if (weekIdx < _dailyComputedWeeks.length) {
+      final days = _dailyComputedWeeks[weekIdx]['days'] as List?;
+      if (days != null && dayIdx < days.length) {
+        final d = days[dayIdx]['date_str']?.toString();
+        if (d != null && d.isNotEmpty) return d;
+      }
+    }
+    return DateTime.now().toIso8601String().substring(0, 10);
+  }
+
+  /// โดดเรียน: the student came to school that day but skipped some classes. Shows the courses of that day (from the
+  /// class timetable, period order); ticked ones count as ขาด in that course's ปพ.5, the others as มาเรียน.
+  Future<void> _openSkipDialog(Map<String, dynamic> st, int slotIdx) async {
+    final dateStr = _dailyDateOfSlot(slotIdx);
+    final sid = st['student_id'].toString();
+    // a pending grid save first, so it cannot overwrite the day the server is about to set
+    if (_hasUnsavedDailyChanges) await _saveDailyAttendanceSilently();
+    if (!mounted) return;
+    Map<String, dynamic>? data;
+    String? error;
+    final picked = <String>{};
+    bool saving = false;
+    try {
+      data = await widget.apiService.getDailySkips(
+          term: _selectedTerm, year: _selectedYear, classLevel: _selectedClassLevel, studentId: sid, date: dateStr);
+      picked.addAll(((data['skipped'] as List?) ?? const []).map((e) => '$e'));
+    } catch (e) {
+      error = e.toString().replaceFirst('Exception: ', '');
+    }
+    if (!mounted) return;
+    final courses = ((data?['courses'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final hadSkips = picked.isNotEmpty;
+    String thaiDate(String iso) {
+      final p = iso.split('-');
+      if (p.length != 3) return iso;
+      const m = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+      final mm = int.tryParse(p[1]) ?? 0;
+      return '${int.tryParse(p[2]) ?? p[2]} ${mm >= 1 && mm <= 12 ? m[mm] : p[1]} ${(int.tryParse(p[0]) ?? 0) + 543}';
+    }
+
+    Future<void> save(BuildContext ctx, StateSetter setD, List<String> codes) async {
+      setD(() => saving = true);
+      try {
+        final res = await widget.apiService.saveDailySkips({
+          'term': _selectedTerm,
+          'year': _selectedYear,
+          'class_level': _selectedClassLevel,
+          'student_id': sid,
+          'date': dateStr,
+          'course_codes': codes,
+        });
+        final d = Map<String, dynamic>.from(res['data'] as Map);
+        final list = st['status_list'] as List<String>;
+        final skips = st.putIfAbsent('skips', () => <String, dynamic>{}) as Map;
+        setState(() {
+          if (codes.isNotEmpty) {
+            list[slotIdx] = d['status'] == 'late' ? 'ส' : '/';
+            skips['$slotIdx'] = List<String>.from(codes);
+          } else {
+            skips.remove('$slotIdx');
+          }
+          _recalculateDailyStudent(st);
+          _recalcDailyAllPresentState();
+        });
+        if (ctx.mounted) Navigator.pop(ctx);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            backgroundColor: Colors.deepOrange.shade700,
+            content: Text(res['message']?.toString() ?? 'บันทึกแล้ว'),
+          ));
+        }
+      } catch (e) {
+        setD(() => saving = false);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+          ));
+        }
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          final countable = courses.where((c) => c['counts'] == true).toList();
+          return AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+            title: Row(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(color: Colors.deepOrange, borderRadius: BorderRadius.circular(6)),
+                child: const Text('ด', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('โดดเรียน • ${st['full_name'] ?? sid}',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+              ),
+            ]),
+            content: SizedBox(
+              width: 520,
+              child: error != null
+                  ? Text(error, style: TextStyle(color: Colors.red.shade700))
+                  : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Text('วัน${const ['', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์', 'อาทิตย์'][((data?['day_of_week'] as num?)?.toInt() ?? 0).clamp(0, 7)]} ที่ ${thaiDate(dateStr)}',
+                          style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.orange.shade200),
+                        ),
+                        child: Text(
+                          'ติ๊กหรือกดวิชาที่นักเรียนโดดเรียน • วันนี้นับว่ามาโรงเรียน วิชาที่ติ๊กนับ "ขาด" เฉพาะวิชานั้นใน ปพ.5 วิชาที่ไม่ได้ติ๊กนับว่ามาเรียน',
+                          style: TextStyle(fontSize: 12.5, color: Colors.orange.shade900),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (courses.isEmpty)
+                        Text('ไม่มีรายวิชาในตารางเรียนของชั้นนี้วันนั้น', style: TextStyle(color: Colors.grey.shade700))
+                      else
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 380),
+                          child: SingleChildScrollView(
+                            child: Column(children: [
+                              for (final c in courses)
+                                Builder(builder: (_) {
+                                  final code = '${c['course_code']}';
+                                  final counts = c['counts'] == true;
+                                  final sel = picked.contains(code);
+                                  final periods = ((c['periods'] as List?) ?? const []).map((e) => '$e').join(', ');
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: sel ? Colors.deepOrange : Colors.grey.shade300, width: sel ? 1.6 : 1),
+                                      color: sel ? Colors.deepOrange.shade50 : (counts ? Colors.white : Colors.grey.shade100),
+                                    ),
+                                    child: CheckboxListTile(
+                                      key: ValueKey('skip-$code'),
+                                      dense: true,
+                                      controlAffinity: ListTileControlAffinity.leading,
+                                      activeColor: Colors.deepOrange,
+                                      value: sel,
+                                      onChanged: !counts || saving
+                                          ? null
+                                          : (v) => setD(() => v == true ? picked.add(code) : picked.remove(code)),
+                                      title: Text.rich(TextSpan(children: [
+                                        TextSpan(text: 'คาบ $periods  ', style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5)),
+                                        TextSpan(text: '$code  ', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                        TextSpan(text: '${c['course_name'] ?? ''}'),
+                                      ])),
+                                      subtitle: Text(
+                                        counts
+                                            ? ('${c['teacher_name'] ?? ''}'.isEmpty ? (sel ? 'นับขาดวิชานี้' : 'นับมาเรียน') : '${c['teacher_name']} • ${sel ? 'นับขาดวิชานี้' : 'นับมาเรียน'}')
+                                            : 'ไม่มีใน ปพ.5 ของนักเรียน (กิจกรรม / ไม่ได้ลงทะเบียน)',
+                                        style: TextStyle(fontSize: 12, color: sel ? Colors.deepOrange.shade800 : Colors.grey.shade600),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                            ]),
+                          ),
+                        ),
+                      if (countable.isNotEmpty)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            onPressed: saving
+                                ? null
+                                : () => setD(() => picked.length == countable.length
+                                    ? picked.clear()
+                                    : picked.addAll(countable.map((c) => '${c['course_code']}'))),
+                            child: Text(picked.length == countable.length ? 'ไม่เลือกทั้งหมด' : 'เลือกทุกวิชาของวันนี้'),
+                          ),
+                        ),
+                    ]),
+            ),
+            actions: [
+              if (hadSkips)
+                TextButton(
+                  onPressed: saving ? null : () => save(ctx, setD, const []),
+                  child: const Text('ล้างรายการโดดของวันนี้'),
+                ),
+              TextButton(onPressed: saving ? null : () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange.shade700),
+                onPressed: saving || error != null || picked.isEmpty ? null : () => save(ctx, setD, picked.toList()..sort()),
+                icon: saving
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.save_outlined, size: 18),
+                label: Text('บันทึกโดดเรียน ${picked.length} วิชา'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
 
@@ -4475,6 +4689,28 @@ Future<void> _openDatePickerDialog() async {
 
 
 
+                                                      final skipCodes = (((st['skips'] as Map?)?['$slotIdx'] as List?) ?? const [])
+                                                          .map((e) => '$e')
+                                                          .toList();
+                                                      if (skipCodes.isNotEmpty && (val == '/' || val == 'ส')) {
+                                                        cellBg = Colors.deepOrange.shade50;
+                                                        cellContent = Tooltip(
+                                                          message: 'โดดเรียน: ${skipCodes.join(', ')}',
+                                                          child: Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+                                                            cellContent,
+                                                            Positioned(
+                                                              right: -9,
+                                                              top: -10,
+                                                              child: Container(
+                                                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                                                decoration: BoxDecoration(color: Colors.deepOrange, borderRadius: BorderRadius.circular(6)),
+                                                                child: Text('ด${skipCodes.length}',
+                                                                    style: const TextStyle(fontSize: 9, color: Colors.white, fontWeight: FontWeight.bold)),
+                                                              ),
+                                                            ),
+                                                          ]),
+                                                        );
+                                                      }
                                                       return InkWell(
 
                                                         onTap: isAdmin ? () => _toggleDailyCell(st, slotIdx) : null,
@@ -6086,6 +6322,11 @@ Future<void> _openDatePickerDialog() async {
                       value: 'late',
                       tooltip: 'คลิกช่องวันของนักเรียนเพื่อเลือกคาบที่มาสาย (1-7) และตัดขาดวิชาคาบก่อนหน้าอัตโนมัติ',
                       label: Text('ส สาย (เลือกคาบ 1-7)', style: TextStyle(fontSize: 11)),
+                    ),
+                    ButtonSegment(
+                      value: 'skip',
+                      tooltip: 'คลิกช่องวันของนักเรียน แล้วติ๊กวิชาที่โดด: วันนั้นนับมาโรงเรียน วิชาที่ติ๊กนับขาดเฉพาะวิชานั้น',
+                      label: Text('ด โดดเรียน (เลือกวิชา)', style: TextStyle(fontSize: 11)),
                     ),
                     ButtonSegment(value: 'absent', label: Text('✕ ขาด (ว่าง)', style: TextStyle(fontSize: 11))),
                   ],

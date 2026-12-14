@@ -3083,6 +3083,40 @@ class ApiService {
     return body['data'] as Map<String, dynamic>;
   }
 
+  /// โดดเรียน: the courses a student has that day (period order) and the ones already marked skipped.
+  Future<Map<String, dynamic>> getDailySkips({
+    required String term,
+    required String year,
+    required String classLevel,
+    required String studentId,
+    required String date,
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/v1/daily-attendance/skips').replace(queryParameters: {
+      'term': term,
+      'year': year,
+      'class_level': classLevel,
+      'student_id': studentId,
+      'date': date,
+    });
+    final response = await http.get(uri);
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) {
+      throw Exception(body['detail'] ?? 'ดึงรายวิชาของวันนั้นไม่สำเร็จ');
+    }
+    return Map<String, dynamic>.from(body['data'] as Map);
+  }
+
+  /// โดดเรียน: the day counts as มา, the given courses as ขาด in their ปพ.5 ([] clears the day's skips).
+  Future<Map<String, dynamic>> saveDailySkips(Map<String, dynamic> data) async {
+    final uri = Uri.parse('$baseUrl/api/v1/daily-attendance/skips');
+    final response = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(data));
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (response.statusCode != 200) {
+      throw Exception(body['detail'] ?? 'บันทึกโดดเรียนไม่สำเร็จ');
+    }
+    return body as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> cascadeLateStudent(Map<String, dynamic> data) async {
     final uri = Uri.parse('$baseUrl/api/v1/timetables/cascade-late');
     final response = await http.post(

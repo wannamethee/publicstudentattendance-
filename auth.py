@@ -305,7 +305,7 @@ TEACHER_WRITE = [
     r"/api/v1/process-multiple-pdfs",
     r"/api/v1/teachers/[^/]+/pin",               # own PIN (endpoint check)
     r"/api/v1/home-visits/[^/]+(/upload-photo|/photo)?",
-    r"/api/v1/daily-attendance(/grid|/student/toggle-lock)?",  # class advisor (endpoint check)
+    r"/api/v1/daily-attendance(/grid|/student/toggle-lock|/skips)?",  # class advisor (endpoint check)
     r"/api/v1/timetables/cascade-late",          # class advisor (endpoint check)
     r"/api/v1/timetables(/\d+(/move)?)?",          # own slots only (endpoint check)
     r"/api/v1/students/export-dmc",

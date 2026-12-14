@@ -925,7 +925,8 @@ def get_attendance_api(
                 att = json.loads(att_by_id.get(sid) or "{}") or {}
             except Exception:
                 att = {}
-            auto = attendance_rules.auto_status_list(daily.get(sid, {}), ctx["dates"], hours, activity, ctx["period_numbers"], ctx["elapsed"])
+            auto = attendance_rules.auto_status_list(daily.get(sid, {}), ctx["dates"], hours, activity, ctx["period_numbers"], ctx["elapsed"],
+                                                     course_code=course_code)
             status_list, manual = attendance_rules.resolve_status_list(att, auto, has_daily=has_daily, from_daily=sync_from_daily)
             if not any(status_list) and not has_daily and (att.get("present_count") or att.get("present")):
                 # Imported semesters only carry counts
@@ -1031,7 +1032,8 @@ def save_attendance_api(payload: CourseAttendanceRequest, request: Request):
                     total, schedule_dict=legacy_schedule
                 )
             submitted = attendance_rules.clean_status_list(submitted, hours, activity, ctx["elapsed"])
-            auto = attendance_rules.auto_status_list(daily.get(st.student_id, {}), ctx["dates"], hours, activity, ctx["period_numbers"], ctx["elapsed"])
+            auto = attendance_rules.auto_status_list(daily.get(st.student_id, {}), ctx["dates"], hours, activity, ctx["period_numbers"], ctx["elapsed"],
+                                                     course_code=course_code)
             summ = attendance_rules.summarize(submitted, hours, activity, ctx["elapsed"])
             summ["manual_slots"] = attendance_rules.manual_slots_from(submitted, auto, hours) if has_daily else []
             records.append({"student_id": st.student_id, "student_no": st.student_no, "attendance": summ})
@@ -1112,6 +1114,43 @@ def save_daily_attendance_api(payload: SaveDailyAttendanceRequest, request: Requ
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class SaveDailySkipsRequest(BaseModel):
+    term: str
+    year: str
+    class_level: str
+    student_id: str
+    date: str
+    course_codes: List[str] = []
+
+
+@app.get("/api/v1/daily-attendance/skips")
+def get_daily_skips_api(request: Request, term: str = Query(...), year: str = Query(...), class_level: str = Query(...),
+                        student_id: str = Query(...), date: str = Query(...)):
+    """โดดเรียน: the courses this student has that day (period order) and the ones already marked skipped."""
+    user = current_user(request)
+    if user.get("role") not in ("teacher", "admin", "director"):
+        raise HTTPException(status_code=403, detail="สำหรับครู")
+    try:
+        return {"status": "success", "data": database.get_day_courses_for_student(term, year, class_level, student_id, date)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/v1/daily-attendance/skips")
+def save_daily_skips_api(payload: SaveDailySkipsRequest, request: Request):
+    """โดดเรียน (class advisor or admin): the day counts as มา, the ticked courses as ขาด in their ปพ.5; [] clears them."""
+    require_class_advisor(request, payload.class_level, payload.term, payload.year)
+    user = current_user(request)
+    try:
+        data = database.save_daily_skips(payload.term, payload.year, payload.class_level, payload.student_id, payload.date,
+                                         payload.course_codes, by=str(user.get("code") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    n = len(data["skipped"])
+    return {"status": "success", "data": data,
+            "message": f"บันทึกโดดเรียน {n} วิชาแล้ว (นับขาดเฉพาะวิชานั้น)" if n else "ล้างรายการโดดเรียนของวันนั้นแล้ว"}
 
 
 @app.get("/api/v1/daily-attendance/summary")
